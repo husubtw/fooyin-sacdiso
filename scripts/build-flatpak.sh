@@ -35,7 +35,7 @@ fi
 mkdir -p "$WORK"
 cd "$WORK"
 if [ ! -d fooyin ] || [ "$(git -C fooyin describe --tags 2>/dev/null)" != "v$VERSION" ]; then
-  rm -rf fooyin build
+  rm -rf fooyin build-flatpak
   git clone --depth 1 --branch "v$VERSION" https://github.com/fooyin/fooyin.git fooyin
 fi
 
@@ -51,11 +51,11 @@ fi
 flatpak run --command=sh --share=network --filesystem="$WORK" "$SDK" -c '
   set -e
   cd "$1"
-  cmake -G Ninja -S fooyin -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
-  ninja -C build sacdiso
+  cmake -G Ninja -S fooyin -B build-flatpak -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+  ninja -C build-flatpak sacdiso
 ' _ "$WORK"
 
-SO="$(find "$WORK/build" -name fyplugin_sacdiso.so | head -1)"
+SO="$(find "$WORK/build-flatpak" -name fyplugin_sacdiso.so | head -1)"
 [ -n "$SO" ] || { echo "build produced no plugin"; exit 1; }
 mkdir -p "$DEST"
 cp "$SO" "$DEST/"

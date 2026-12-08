@@ -34,7 +34,7 @@ done
 mkdir -p "$WORK"
 cd "$WORK"
 if [ ! -d fooyin ] || [ "$(git -C fooyin describe --tags 2>/dev/null)" != "v$FOOYIN_VERSION" ]; then
-  rm -rf fooyin build
+  rm -rf fooyin build-native
   git clone --depth 1 --branch "v$FOOYIN_VERSION" https://github.com/fooyin/fooyin.git fooyin
 fi
 
@@ -47,10 +47,10 @@ if ! grep -q sacdiso fooyin/src/plugins/CMakeLists.txt; then
     || { echo "Failed to register sacdiso in fooyin/src/plugins/CMakeLists.txt"; exit 1; }
 fi
 
-cmake -G Ninja -S fooyin -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
-ninja -C build sacdiso
+cmake -G Ninja -S fooyin -B build-native -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+ninja -C build-native sacdiso
 
-SO="$(find build -name fyplugin_sacdiso.so | head -1)"
+SO="$(find build-native -name fyplugin_sacdiso.so | head -1)"
 [ -n "$SO" ] || { echo "Build produced no plugin"; exit 1; }
 mkdir -p "$DEST"
 cp "$SO" "$DEST/"
