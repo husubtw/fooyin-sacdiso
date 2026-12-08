@@ -18,12 +18,14 @@
 
 #include "sacdimage.h"
 
+#include <QCryptographicHash>
 #include <QLoggingCategory>
 #include <QStringDecoder>
 
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <limits>
 
 Q_LOGGING_CATEGORY(SACD_IMG, "fy.sacdiso")
 
@@ -34,12 +36,12 @@ namespace {
 constexpr int BlockSectors = 32;
 
 constexpr const char* const GenreNames[] = {
-    "Not used",    "Not defined",    "Adult Contemporary", "Alternative Rock", "Children's Music",
-    "Classical",   "Contemporary Christian", "Country",    "Dance",            "Easy Listening",
-    "Erotic",      "Folk",           "Gospel",             "Hip Hop",          "Jazz",
-    "Latin",       "Musical",        "New Age",            "Opera",            "Operetta",
-    "Pop Music",   "Rap",            "Reggae",             "Rock Music",       "Rhythm & Blues",
-    "Sound Effects", "Sound Track",  "Spoken Word",        "World Music",      "Blues",
+    "Not used",      "Not defined",   "Adult Contemporary", "Alternative Rock", "Children's Music",
+    "Classical",     "Contemporary Christian", "Country",   "Dance",            "Easy Listening",
+    "Erotic",        "Folk",          "Gospel",             "Hip Hop",          "Jazz",
+    "Latin",         "Musical",       "New Age",            "Opera",            "Operetta",
+    "Pop Music",     "Rap",           "Reggae",             "Rock Music",       "Rhythm & Blues",
+    "Sound Effects", "Sound Track",   "Spoken Word",        "World Music",      "Blues",
 };
 constexpr int GenreCount = static_cast<int>(sizeof(GenreNames) / sizeof(GenreNames[0]));
 
@@ -65,6 +67,11 @@ uint32_t be32(const uint8_t* p)
          | (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
 }
 
+uint32_t clampLsn(uint64_t lsn)
+{
+    return static_cast<uint32_t>(std::min<uint64_t>(lsn, std::numeric_limits<uint32_t>::max()));
+}
+
 uint32_t timecodeToFrames(const uint8_t* p)
 {
     return static_cast<uint32_t>(p[0]) * 60 * SacdFrameRate + static_cast<uint32_t>(p[1]) * SacdFrameRate + p[2];
@@ -77,6 +84,16 @@ QString trimmed(const uint8_t* p, size_t len)
         ++n;
     }
     return QString::fromLatin1(reinterpret_cast<const char*>(p), static_cast<qsizetype>(n)).trimmed();
+}
+
+QString genreFromTableEntry(const uint8_t* entry)
+{
+    const uint8_t category = entry[0];
+    const uint8_t genre    = entry[3];
+    if(category == 1 && genre >= 2 && genre < GenreCount) {
+        return QString::fromLatin1(GenreNames[genre]);
+    }
+    return {};
 }
 
 //! Decodes a NUL-terminated string (bounded by [p, end)) using one of the Scarletbook character sets.
@@ -117,14 +134,34 @@ QString decodeText(const uint8_t* p, const uint8_t* end, int charset)
     if(codec) {
         QStringDecoder decoder{codec};
         if(decoder.isValid()) {
+            // Keep decoded Unicode even if a single vendor/RIS-506 character failed and became U+FFFD,
+            // rather than turning the whole string into Latin-1 mojibake.
             const QString text = decoder(raw);
-            if(!decoder.hasError()) {
-                return text.trimmed();
-            }
+            return text.trimmed();
         }
     }
 
     return QString::fromLatin1(raw).trimmed();
+}
+
+bool readExact(QIODevice* device, qint64 offset, char* dst, qint64 wanted)
+{
+    if(!device || offset < 0 || wanted <= 0) {
+        return false;
+    }
+    if(!device->seek(offset)) {
+        return false;
+    }
+
+    qint64 got{0};
+    while(got < wanted) {
+        const qint64 n = device->read(dst + got, wanted - got);
+        if(n <= 0) {
+            break;
+        }
+        got += n;
+    }
+    return got == wanted;
 }
 
 struct AreaToc
@@ -156,7 +193,7 @@ AreaToc parseAreaToc(const QByteArray& data)
 
     SacdArea& area = out.area;
 
-    int tocSectors = be16(base + 10);
+    int tocSectors      = be16(base + 10);
     const int available = static_cast<int>(data.size() / SacdSectorSize);
     if(tocSectors <= 0 || tocSectors > available) {
         tocSectors = available;
@@ -164,7 +201,7 @@ AreaToc parseAreaToc(const QByteArray& data)
 
     area.frameFormat       = static_cast<SacdFrameFormat>(base[21] & 0x0F);
     area.channelCount      = base[32];
-    area.loudspeakerConfig = base[33] >> 3;
+    area.loudspeakerConfig = base[33] & 0x1F;
     area.areaStartLsn      = be32(base + 72);
     area.areaEndLsn        = be32(base + 76);
     const int trackCount   = base[69];
@@ -275,21 +312,32 @@ AreaToc parseAreaToc(const QByteArray& data)
             sector = nextSector;
         }
         else if(std::memcmp(p, "SACD_IGL", 8) == 0) {
+            const size_t iglBytes = (sector + 1 < tocSectors) ? (2 * SacdSectorSize) : SacdSectorSize;
+            const uint8_t* iglEnd = p + iglBytes;
+
             for(int i = 0; i < trackCount && i < 255; ++i) {
                 const uint8_t* isrc = p + 8 + static_cast<size_t>(i) * 12;
-                if(isrc + 12 > p + SacdSectorSize) {
-                    break;
-                }
-                bool any = false;
-                for(int k = 0; k < 12; ++k) {
-                    if(isrc[k] > 0x20) {
-                        any = true;
-                        break;
+                if(isrc + 12 <= iglEnd) {
+                    bool any = false;
+                    for(int k = 0; k < 12; ++k) {
+                        if(isrc[k] > 0x20) {
+                            any = true;
+                            break;
+                        }
+                    }
+                    if(any) {
+                        area.tracks[static_cast<size_t>(i)].isrc
+                            = QString::fromLatin1(reinterpret_cast<const char*>(isrc), 12).trimmed();
                     }
                 }
-                if(any) {
-                    const QString code = QString::fromLatin1(reinterpret_cast<const char*>(isrc), 12).trimmed();
-                    area.tracks[static_cast<size_t>(i)].isrc = code;
+
+                // track_genre[255] follows id(8) + isrc[255](3060) + reserved(4) = offset 3072.
+                const uint8_t* genreEntry = p + 3072 + static_cast<size_t>(i) * 4;
+                if(genreEntry + 4 <= iglEnd) {
+                    const QString g = genreFromTableEntry(genreEntry);
+                    if(!g.isEmpty()) {
+                        area.tracks[static_cast<size_t>(i)].genre = g;
+                    }
                 }
             }
             sector += 2;
@@ -307,18 +355,17 @@ AreaToc parseAreaToc(const QByteArray& data)
         }
         else if(std::memcmp(p, "SACDTRL2", 8) == 0) {
             for(int i = 0; i < trackCount && i < 255; ++i) {
-                auto& track           = area.tracks[static_cast<size_t>(i)];
-                const uint8_t* start  = p + 8 + static_cast<size_t>(i) * 4;
-                const uint8_t* length = p + 8 + 255 * 4 + static_cast<size_t>(i) * 4;
-                track.startFrame      = timecodeToFrames(start);
-                track.durationFrames  = timecodeToFrames(length);
-                track.hasTimes        = track.durationFrames > 0;
+                auto& track          = area.tracks[static_cast<size_t>(i)];
+                const uint8_t* start = p + 8 + static_cast<size_t>(i) * 4;
+                const uint8_t* len   = p + 8 + 255 * 4 + static_cast<size_t>(i) * 4;
+                track.startFrame     = timecodeToFrames(start);
+                track.durationFrames = timecodeToFrames(len);
+                track.hasTimes       = track.durationFrames > 0;
             }
             sector += 1;
         }
         else {
-            // Padding or a sector type we do not know: skip it and keep scanning, as text and
-            // track lists are not guaranteed to follow the header back to back.
+            // Padding or an unknown sector type: skip it and keep scanning.
             sector += 1;
         }
     }
@@ -326,35 +373,52 @@ AreaToc parseAreaToc(const QByteArray& data)
     // Drop tracks which never received a track list entry.
     std::erase_if(area.tracks, [](const SacdTrack& track) { return track.startLsn == 0 || track.lengthLsn == 0; });
 
-    // Sector ranges follow the way sacd-ripper reads tracks: the first track starts at the beginning of the
-    // area (including any pause), every track runs up to and including the first sector of the next one
-    // (which completes its final frame), and the last track runs to the end of the area.
+    // Compute both normal playback ranges and Edited Master Playback (EMaster) ranges using uint64_t arithmetic
+    // so malformed LSN/length values cannot wrap around uint32_t.
     for(size_t i = 0; i < area.tracks.size(); ++i) {
         auto& track = area.tracks[i];
 
-        track.rangeStartLsn = track.startLsn;
-        if(i == 0 && area.areaStartLsn > 0 && area.areaStartLsn <= track.startLsn) {
-            track.rangeStartLsn = area.areaStartLsn;
-        }
+        const uint64_t startLsn  = track.startLsn;
+        const uint64_t lengthLsn = track.lengthLsn;
+        const uint64_t rawLast   = startLsn + lengthLsn - 1ULL;
 
-        uint32_t lastLsn = track.startLsn + track.lengthLsn - 1;
+        // Normal range: starts at track.startLsn; includes the boundary sector if shared/back-to-back with the next track.
+        track.rangeStartLsn = track.startLsn;
+        uint64_t normalLast = rawLast;
         if(i + 1 < area.tracks.size()) {
-            if(area.tracks[i + 1].startLsn >= track.startLsn) {
-                lastLsn = std::max(lastLsn, area.tracks[i + 1].startLsn);
+            const uint64_t nextStart = area.tracks[i + 1].startLsn;
+            if(nextStart >= startLsn && nextStart <= rawLast + 1ULL) {
+                normalLast = std::max(normalLast, nextStart);
             }
         }
-        else if(area.areaEndLsn >= lastLsn) {
-            lastLsn = area.areaEndLsn;
-        }
+        track.rangeEndLsn = clampLsn(std::max<uint64_t>(startLsn, normalLast + 1));
 
-        track.rangeEndLsn = lastLsn + 1;
+        // Edited Master range (foo_input_sacd udsd_reader_sacd.cpp:383-400):
+        // Track 0 starts at areaStartLsn (pregap); intermediate tracks run continuously through next track's startLsn;
+        // the final track runs through areaEndLsn.
+        const uint64_t emStart = (i == 0 && area.areaStartLsn > 0 && area.areaStartLsn <= track.startLsn)
+                                   ? static_cast<uint64_t>(area.areaStartLsn)
+                                   : startLsn;
+        uint64_t emLast        = rawLast;
+        if(i + 1 < area.tracks.size()) {
+            const uint64_t nextStart = area.tracks[i + 1].startLsn;
+            if(nextStart >= emStart) {
+                emLast = std::max(emLast, nextStart);
+            }
+        }
+        else if(area.areaEndLsn >= emStart) {
+            emLast = std::max<uint64_t>(emLast, area.areaEndLsn);
+        }
+        track.emasterStartLsn = clampLsn(emStart);
+        track.emasterEndLsn   = clampLsn(std::max<uint64_t>(emStart, emLast + 1));
     }
 
     out.valid = !area.tracks.empty();
     return out;
 }
 
-bool loadArea(QIODevice* device, uint32_t toc1, uint32_t toc2, uint32_t sizeSectors, SacdArea& area)
+bool loadArea(QIODevice* device, uint32_t toc1, uint32_t toc2, uint32_t sizeSectors, SacdSectorFormat format,
+              SacdArea& area)
 {
     if(sizeSectors == 0 || sizeSectors > 96) {
         sizeSectors = 96;
@@ -366,7 +430,7 @@ bool loadArea(QIODevice* device, uint32_t toc1, uint32_t toc2, uint32_t sizeSect
         }
 
         QByteArray data;
-        if(!readSacdSectors(device, lsn, sizeSectors, data)) {
+        if(!readSacdSectors(device, lsn, sizeSectors, data, format)) {
             continue;
         }
 
@@ -403,9 +467,9 @@ SectorHeader parseSector(const uint8_t* sector)
     SectorHeader h;
 
     const uint8_t hdr = sector[0];
-    h.dst            = (hdr & 0x01) != 0;
-    h.frameInfoCount = (hdr >> 2) & 0x07;
-    h.packetCount    = (hdr >> 5) & 0x07;
+    h.dst             = (hdr & 0x01) != 0;
+    h.frameInfoCount  = (hdr >> 2) & 0x07;
+    h.packetCount     = (hdr >> 5) & 0x07;
 
     const int frameInfoSize = h.dst ? 4 : 3;
     const int headerBytes   = 1 + h.packetCount * 2 + h.frameInfoCount * frameInfoSize;
@@ -446,6 +510,27 @@ bool sectorFirstTimecode(const uint8_t* sector, uint32_t& timecode)
 
     return false;
 }
+
+bool sectorLastTimecode(const uint8_t* sector, uint32_t& timecode)
+{
+    const auto h = parseSector(sector);
+    if(!h.valid || h.frameInfoCount == 0) {
+        return false;
+    }
+
+    int frameIndex = 0;
+    bool found     = false;
+    for(int i = 0; i < h.packetCount; ++i) {
+        if(h.packets[i].type == 2 && h.packets[i].frameStart) {
+            if(frameIndex < h.frameInfoCount) {
+                timecode = h.timecodes[frameIndex++];
+                found    = true;
+            }
+        }
+    }
+
+    return found;
+}
 } // namespace
 
 int SacdDisc::totalTracks() const
@@ -457,31 +542,72 @@ int SacdDisc::totalTracks() const
     return total;
 }
 
-bool readSacdSectors(QIODevice* device, uint32_t lsn, uint32_t count, QByteArray& out)
+bool detectSacdSectorFormat(QIODevice* device, SacdSectorFormat& format)
 {
-    if(!device || count == 0) {
+    if(!device || !device->isReadable() || device->isSequential()) {
         return false;
     }
 
-    if(!device->seek(static_cast<qint64>(lsn) * SacdSectorSize)) {
+    const qint64 devSize = device->size();
+    char sig[8]{};
+
+    const qint64 lsnOffset = static_cast<qint64>(SacdMasterTocLsn) * SacdSectorSize;
+    if(devSize >= lsnOffset + SacdSectorSize && readExact(device, lsnOffset, sig, 8)
+       && std::memcmp(sig, "SACDMTOC", 8) == 0) {
+        format = {SacdSectorSize, 0};
+        return true;
+    }
+
+    const qint64 psnSectorOffset = static_cast<qint64>(SacdMasterTocLsn) * SacdPsnSectorSize;
+    if(devSize >= psnSectorOffset + SacdPsnSectorSize
+       && readExact(device, psnSectorOffset + SacdPsnHeaderSize, sig, 8) && std::memcmp(sig, "SACDMTOC", 8) == 0) {
+        format = {SacdPsnSectorSize, SacdPsnHeaderSize};
+        return true;
+    }
+
+    return false;
+}
+
+bool readSacdSectors(QIODevice* device, uint32_t lsn, uint32_t count, QByteArray& out, SacdSectorFormat format)
+{
+    if(!device || count == 0 || format.sectorSize < SacdSectorSize || format.headerOffset < 0
+       || format.headerOffset + SacdSectorSize > format.sectorSize) {
         return false;
     }
 
-    const qint64 wanted = static_cast<qint64>(count) * SacdSectorSize;
-    out.resize(wanted);
+    const uint64_t rawOffset = static_cast<uint64_t>(lsn) * static_cast<uint64_t>(format.sectorSize);
+    const uint64_t rawWanted = static_cast<uint64_t>(count) * static_cast<uint64_t>(format.sectorSize);
+    const qint64 devSize     = device->size();
+    if(devSize <= 0 || rawOffset > static_cast<uint64_t>(devSize)
+       || rawWanted > static_cast<uint64_t>(devSize) - rawOffset
+       || rawWanted > static_cast<uint64_t>(std::numeric_limits<qsizetype>::max())) {
+        return false;
+    }
 
-    qint64 got{0};
-    while(got < wanted) {
-        const qint64 n = device->read(out.data() + got, wanted - got);
-        if(n <= 0) {
-            break;
+    if(format.sectorSize == SacdSectorSize && format.headerOffset == 0) {
+        const auto wanted = static_cast<qsizetype>(rawWanted);
+        out.resize(wanted);
+        if(!readExact(device, static_cast<qint64>(rawOffset), out.data(), wanted)) {
+            out.clear();
+            return false;
         }
-        got += n;
+        return true;
     }
 
-    if(got != wanted) {
+    QByteArray raw(static_cast<qsizetype>(rawWanted), Qt::Uninitialized);
+    if(!readExact(device, static_cast<qint64>(rawOffset), raw.data(), raw.size())) {
         out.clear();
         return false;
+    }
+
+    out.resize(static_cast<qsizetype>(static_cast<uint64_t>(count) * SacdSectorSize));
+    const char* src = raw.constData();
+    char* dst       = out.data();
+    for(uint32_t i = 0; i < count; ++i) {
+        std::memcpy(dst + static_cast<size_t>(i) * SacdSectorSize,
+                    src + static_cast<size_t>(i) * static_cast<size_t>(format.sectorSize)
+                        + static_cast<size_t>(format.headerOffset),
+                    SacdSectorSize);
     }
 
     return true;
@@ -489,20 +615,8 @@ bool readSacdSectors(QIODevice* device, uint32_t lsn, uint32_t count, QByteArray
 
 bool isSacdImage(QIODevice* device)
 {
-    if(!device || !device->isReadable() || device->isSequential()) {
-        return false;
-    }
-
-    if(device->size() < static_cast<qint64>(SacdMasterTocLsn + 1) * SacdSectorSize) {
-        return false;
-    }
-
-    QByteArray sector;
-    if(!readSacdSectors(device, SacdMasterTocLsn, 1, sector)) {
-        return false;
-    }
-
-    return sector.startsWith("SACDMTOC");
+    SacdSectorFormat format;
+    return detectSacdSectorFormat(device, format);
 }
 
 bool readSacdDisc(QIODevice* device, SacdDisc& disc, QString* error)
@@ -514,8 +628,13 @@ bool readSacdDisc(QIODevice* device, SacdDisc& disc, QString* error)
         return false;
     };
 
+    SacdSectorFormat format;
+    if(!detectSacdSectorFormat(device, format)) {
+        return fail(u"Not a Scarletbook (SACD) image"_s);
+    }
+
     QByteArray master;
-    if(!readSacdSectors(device, SacdMasterTocLsn, SacdMasterTocSectors, master)) {
+    if(!readSacdSectors(device, SacdMasterTocLsn, SacdMasterTocSectors, master, format)) {
         return fail(u"Unable to read the SACD master TOC"_s);
     }
 
@@ -527,25 +646,28 @@ bool readSacdDisc(QIODevice* device, SacdDisc& disc, QString* error)
         return fail(u"Unsupported SACD version"_s);
     }
 
-    disc = {};
+    disc              = {};
+    disc.sectorFormat = format;
+    disc.md5Hex       = QString::fromLatin1(QCryptographicHash::hash(master, QCryptographicHash::Md5).toHex().toUpper());
 
-    disc.albumSetSize         = be16(m + 16);
-    disc.albumSequenceNumber  = be16(m + 18);
-    disc.albumCatalog         = trimmed(m + 24, 16);
-    disc.discCatalog          = trimmed(m + 88, 16);
-    disc.year                 = be16(m + 120);
-    disc.month                = m[122];
-    disc.day                  = m[123];
+    disc.albumSetSize        = be16(m + 16);
+    disc.albumSequenceNumber = be16(m + 18);
+    disc.albumCatalog        = trimmed(m + 24, 16);
+    disc.discCatalog         = trimmed(m + 88, 16);
+    disc.year                = be16(m + 120);
+    disc.month               = m[122];
+    disc.day                 = m[123];
 
-    for(int i = 0; i < 4; ++i) {
-        const int genre = m[40 + i * 4 + 3];
-        if(genre >= 2 && genre < GenreCount) {
-            const QString name = QString::fromLatin1(GenreNames[genre]);
-            if(!disc.genres.contains(name)) {
+    auto appendGenres = [&](const uint8_t* table) {
+        for(int i = 0; i < 4; ++i) {
+            const QString name = genreFromTableEntry(table + static_cast<size_t>(i) * 4);
+            if(!name.isEmpty() && !disc.genres.contains(name)) {
                 disc.genres.push_back(name);
             }
         }
-    }
+    };
+    appendGenres(m + 40);  // album_genre[4]
+    appendGenres(m + 104); // disc_genre[4]
 
     const uint32_t area1Toc1 = be32(m + 64);
     const uint32_t area1Toc2 = be32(m + 68);
@@ -580,11 +702,11 @@ bool readSacdDisc(QIODevice* device, SacdDisc& disc, QString* error)
     }
 
     SacdArea area;
-    if(area1Toc1 > 0 && loadArea(device, area1Toc1, area1Toc2, area1Size, area)) {
+    if((area1Toc1 > 0 || area1Toc2 > 0) && loadArea(device, area1Toc1, area1Toc2, area1Size, format, area)) {
         disc.areas.push_back(std::move(area));
     }
     area = {};
-    if(area2Toc1 > 0 && loadArea(device, area2Toc1, area2Toc2, area2Size, area)) {
+    if((area2Toc1 > 0 || area2Toc2 > 0) && loadArea(device, area2Toc1, area2Toc2, area2Size, format, area)) {
         disc.areas.push_back(std::move(area));
     }
 
@@ -599,9 +721,10 @@ bool readSacdDisc(QIODevice* device, SacdDisc& disc, QString* error)
     return true;
 }
 
-SacdFrameReader::SacdFrameReader(QIODevice* device, int channelCount)
+SacdFrameReader::SacdFrameReader(QIODevice* device, int channelCount, SacdSectorFormat format)
     : m_device{device}
     , m_channels{channelCount}
+    , m_sectorFormat{format}
 { }
 
 void SacdFrameReader::reset(uint32_t startLsn, uint32_t endLsn)
@@ -613,6 +736,7 @@ void SacdFrameReader::reset(uint32_t startLsn, uint32_t endLsn)
     m_started      = false;
     m_flushed      = false;
     m_cur.clear();
+    m_cur.reserve(static_cast<qsizetype>(std::max(m_channels, 1)) * SacdBytesPerChannelDsd + 1);
     m_ready.clear();
 }
 
@@ -628,7 +752,7 @@ bool SacdFrameReader::fillBlock()
     }
 
     const uint32_t count = std::min<uint32_t>(BlockSectors, m_endLsn - m_nextLsn);
-    if(!readSacdSectors(m_device, m_nextLsn, count, m_block)) {
+    if(!readSacdSectors(m_device, m_nextLsn, count, m_block, m_sectorFormat)) {
         return false;
     }
 
@@ -646,7 +770,15 @@ void SacdFrameReader::finishFrame()
 
     bool valid{false};
     if(m_curDst) {
-        valid = !m_cur.isEmpty();
+        if(!m_cur.isEmpty()) {
+            const bool uncoded = (static_cast<uint8_t>(m_cur[0]) & 0x80) == 0;
+            if(uncoded) {
+                valid = m_cur.size() >= 1 + static_cast<qsizetype>(m_channels) * SacdBytesPerChannelDsd;
+            }
+            else {
+                valid = true;
+            }
+        }
     }
     else {
         valid = m_cur.size() == static_cast<qsizetype>(m_channels) * SacdBytesPerChannelDsd;
@@ -664,6 +796,7 @@ void SacdFrameReader::finishFrame()
     }
 
     m_cur.clear();
+    m_cur.reserve(static_cast<qsizetype>(std::max(m_channels, 1)) * SacdBytesPerChannelDsd + 1);
     m_started = false;
 }
 
@@ -749,12 +882,17 @@ bool SacdFrameReader::next(SacdFrame& frame)
     }
 }
 
-bool SacdFrameReader::firstTimecode(QIODevice* device, uint32_t startLsn, uint32_t endLsn, uint32_t& timecode)
+bool SacdFrameReader::firstTimecode(QIODevice* device, uint32_t startLsn, uint32_t endLsn, uint32_t& timecode,
+                                    SacdSectorFormat format)
 {
+    if(endLsn <= startLsn) {
+        return false;
+    }
+
     QByteArray sector;
-    const uint32_t limit = std::min<uint32_t>(endLsn, startLsn + 256);
+    const uint32_t limit = clampLsn(std::min<uint64_t>(endLsn, static_cast<uint64_t>(startLsn) + 256ULL));
     for(uint32_t lsn = startLsn; lsn < limit; ++lsn) {
-        if(!readSacdSectors(device, lsn, 1, sector)) {
+        if(!readSacdSectors(device, lsn, 1, sector, format)) {
             return false;
         }
         if(sectorFirstTimecode(reinterpret_cast<const uint8_t*>(sector.constData()), timecode)) {
@@ -764,7 +902,8 @@ bool SacdFrameReader::firstTimecode(QIODevice* device, uint32_t startLsn, uint32
     return false;
 }
 
-bool SacdFrameReader::lastTimecode(QIODevice* device, uint32_t startLsn, uint32_t endLsn, uint32_t& timecode)
+bool SacdFrameReader::lastTimecode(QIODevice* device, uint32_t startLsn, uint32_t endLsn, uint32_t& timecode,
+                                   SacdSectorFormat format)
 {
     if(endLsn <= startLsn) {
         return false;
@@ -774,17 +913,18 @@ bool SacdFrameReader::lastTimecode(QIODevice* device, uint32_t startLsn, uint32_
     const uint32_t lowest = endLsn - std::min<uint32_t>(endLsn - startLsn, 256);
     for(uint32_t lsn = endLsn; lsn > lowest;) {
         --lsn;
-        if(!readSacdSectors(device, lsn, 1, sector)) {
+        if(!readSacdSectors(device, lsn, 1, sector, format)) {
             return false;
         }
-        if(sectorFirstTimecode(reinterpret_cast<const uint8_t*>(sector.constData()), timecode)) {
+        if(sectorLastTimecode(reinterpret_cast<const uint8_t*>(sector.constData()), timecode)) {
             return true;
         }
     }
     return false;
 }
 
-uint32_t SacdFrameReader::findLsn(QIODevice* device, uint32_t startLsn, uint32_t endLsn, uint32_t targetTimecode)
+uint32_t SacdFrameReader::findLsn(QIODevice* device, uint32_t startLsn, uint32_t endLsn, uint32_t targetTimecode,
+                                  SacdSectorFormat format)
 {
     if(endLsn <= startLsn) {
         return startLsn;
@@ -793,23 +933,22 @@ uint32_t SacdFrameReader::findLsn(QIODevice* device, uint32_t startLsn, uint32_t
     constexpr uint32_t MaxForwardScan = 64;
 
     QByteArray sector;
-    int64_t lo = startLsn;
-    int64_t hi = static_cast<int64_t>(endLsn) - 1;
+    int64_t lo    = startLsn;
+    int64_t hi    = static_cast<int64_t>(endLsn) - 1;
     uint32_t best = startLsn;
 
     while(lo <= hi) {
-        const int64_t mid = lo + (hi - lo) / 2;
+        const int64_t mid      = lo + (hi - lo) / 2;
+        const auto scanLimit   = std::min<int64_t>(hi + 1, mid + MaxForwardScan);
+        uint32_t tc            = 0;
+        int64_t found          = -1;
 
-        // Find the first sector at/after mid which begins a frame.
-        int64_t found{-1};
-        uint32_t tc{0};
-        const int64_t limit = std::min<int64_t>(hi + 1, mid + MaxForwardScan);
-        for(int64_t lsn = mid; lsn < limit; ++lsn) {
-            if(!readSacdSectors(device, static_cast<uint32_t>(lsn), 1, sector)) {
-                return best;
+        for(int64_t probe = mid; probe < scanLimit; ++probe) {
+            if(!readSacdSectors(device, static_cast<uint32_t>(probe), 1, sector, format)) {
+                break;
             }
             if(sectorFirstTimecode(reinterpret_cast<const uint8_t*>(sector.constData()), tc)) {
-                found = lsn;
+                found = probe;
                 break;
             }
         }

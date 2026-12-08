@@ -32,35 +32,46 @@
 
 namespace Fooyin::SacdIso {
 constexpr int SacdSectorSize         = 2048;
+constexpr int SacdPsnSectorSize      = 2064;
+constexpr int SacdPsnHeaderSize      = 12;
 constexpr int SacdFrameRate          = 75;
 constexpr int SacdBytesPerChannelDsd = 4704; // 588 samples * 64 / 8
 constexpr int SacdDsdRate            = 2822400;
-constexpr int SacdPcmRate            = SacdDsdRate / 8; // rate produced by DSD -> PCM conversion in libavcodec
-constexpr int SacdSamplesPerFrame    = SacdBytesPerChannelDsd; // PCM samples per channel per SACD frame (at 352.8kHz)
+constexpr int SacdPcmRate            = SacdDsdRate / 8; // 352800 Hz (DSD rate / 8)
+constexpr int SacdSamplesPerFrame    = SacdBytesPerChannelDsd; // PCM samples per channel per SACD frame at 352.8kHz
 constexpr uint32_t SacdMasterTocLsn  = 510;
 constexpr int SacdMasterTocSectors   = 10;
 constexpr int SacdMaxPacketSize      = 2045;
 constexpr int SacdMaxFrameSize       = 64 * 1024;
 
+//! Sector framing geometry of an SACD ISO (2048-byte LSN or 2064-byte raw PSN with 12-byte header + 4-byte EDC).
+struct SacdSectorFormat
+{
+    int sectorSize{SacdSectorSize};
+    int headerOffset{0};
+};
+
 enum class SacdFrameFormat : uint8_t
 {
-    Dst        = 0,
-    Dsd3In14   = 2,
-    Dsd3In16   = 3,
-    Unknown    = 0xFF,
+    Dst      = 0,
+    Dsd3In14 = 2,
+    Dsd3In16 = 3,
+    Unknown  = 0xFF,
 };
 
 struct SacdTrack
 {
-    int number{0}; // 1-based number within its area
+    int number{0};         // 1-based number within its area
     uint32_t startLsn{0};  // as stored in the track list (SACDTRL1)
     uint32_t lengthLsn{0}; // as stored in the track list (SACDTRL1)
-    //! Sector range [rangeStartLsn, rangeEndLsn) holding every frame of the track, including the sector
-    //! shared with the following track which completes the final frame.
+    //! Normal playback sector range [rangeStartLsn, rangeEndLsn), including a shared boundary sector when back-to-back.
     uint32_t rangeStartLsn{0};
     uint32_t rangeEndLsn{0};
+    //! Edited Master Playback (EMaster) sector range [emasterStartLsn, emasterEndLsn), including pregap/inter-track gaps.
+    uint32_t emasterStartLsn{0};
+    uint32_t emasterEndLsn{0};
     bool hasTimes{false};
-    uint32_t startFrame{0};    // start time in 1/75s units
+    uint32_t startFrame{0};     // start time in 1/75s units
     uint32_t durationFrames{0}; // duration in 1/75s units
 
     QString title;
@@ -71,6 +82,7 @@ struct SacdTrack
     QString message;
     QString extraMessage;
     QString isrc;
+    QString genre; // per-track genre from SACD_IGL (category == 1)
 
     [[nodiscard]] uint64_t durationMs() const
     {
@@ -98,6 +110,9 @@ struct SacdArea
 
 struct SacdDisc
 {
+    SacdSectorFormat sectorFormat;
+    QString md5Hex; // 32-char uppercase hex MD5 of raw Master TOC (LSN 510..519, 20480 bytes)
+
     QString albumTitle;
     QString albumArtist;
     QString albumPublisher;
@@ -130,13 +145,16 @@ struct SacdFrame
     QByteArray data;
 };
 
-//! Reads a block of whole sectors. Returns false on short reads.
-bool readSacdSectors(QIODevice* device, uint32_t lsn, uint32_t count, QByteArray& out);
+//! Detects whether `device` is a 2048-byte LSN or 2064-byte PSN Scarletbook image.
+bool detectSacdSectorFormat(QIODevice* device, SacdSectorFormat& format);
 
-//! Quick check for the Scarletbook master TOC signature.
+//! Reads a block of whole 2048-byte logical sectors (stripping PSN framing when present). Returns false on short reads.
+bool readSacdSectors(QIODevice* device, uint32_t lsn, uint32_t count, QByteArray& out, SacdSectorFormat format = {});
+
+//! Quick check for the Scarletbook master TOC signature (supports 2048 LSN and 2064 PSN).
 bool isSacdImage(QIODevice* device);
 
-//! Parses the master TOC, area TOCs, track lists and text.
+//! Parses the master TOC, area TOCs, track lists, ISRC/genre lists and text.
 bool readSacdDisc(QIODevice* device, SacdDisc& disc, QString* error = nullptr);
 
 /*!
@@ -147,7 +165,7 @@ bool readSacdDisc(QIODevice* device, SacdDisc& disc, QString* error = nullptr);
 class SacdFrameReader
 {
 public:
-    SacdFrameReader(QIODevice* device, int channelCount);
+    SacdFrameReader(QIODevice* device, int channelCount, SacdSectorFormat format = {});
 
     void reset(uint32_t startLsn, uint32_t endLsn);
     //! Returns the next complete frame, or false when the sector range is exhausted.
@@ -159,11 +177,14 @@ public:
      * Finds the LSN of the last sector, inside [startLsn, endLsn), which begins a frame whose
      * timecode is <= targetTimecode. Falls back to startLsn.
      */
-    static uint32_t findLsn(QIODevice* device, uint32_t startLsn, uint32_t endLsn, uint32_t targetTimecode);
+    static uint32_t findLsn(QIODevice* device, uint32_t startLsn, uint32_t endLsn, uint32_t targetTimecode,
+                            SacdSectorFormat format = {});
     /*! Timecode (1/75s units) of the first frame starting at or after startLsn. */
-    static bool firstTimecode(QIODevice* device, uint32_t startLsn, uint32_t endLsn, uint32_t& timecode);
+    static bool firstTimecode(QIODevice* device, uint32_t startLsn, uint32_t endLsn, uint32_t& timecode,
+                              SacdSectorFormat format = {});
     /*! Timecode (1/75s units) of the last frame starting before endLsn. */
-    static bool lastTimecode(QIODevice* device, uint32_t startLsn, uint32_t endLsn, uint32_t& timecode);
+    static bool lastTimecode(QIODevice* device, uint32_t startLsn, uint32_t endLsn, uint32_t& timecode,
+                             SacdSectorFormat format = {});
 
 private:
     bool fillBlock();
@@ -172,6 +193,7 @@ private:
 
     QIODevice* m_device;
     int m_channels;
+    SacdSectorFormat m_sectorFormat;
 
     uint32_t m_nextLsn{0};
     uint32_t m_endLsn{0};
