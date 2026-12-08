@@ -21,6 +21,7 @@
 #include <core/coresettings.h>
 
 #include <algorithm>
+#include <array>
 
 namespace Fooyin::SacdIso {
 //! Which SACD audio areas are added to the library when an ISO is scanned.
@@ -31,11 +32,17 @@ enum class AreaSelection : int
     MultichannelOnly,
 };
 
-constexpr auto SettingAreaSelection = "SacdIso/AreaSelection";
-constexpr auto SettingSacdPcmRate   = "SacdIso/SacdPcmRate";
-constexpr auto SettingSacdGainDb    = "SacdIso/SacdGainDb";
+constexpr auto SettingAreaSelection    = "SacdIso/AreaSelection";
+constexpr auto SettingSacdPcmRate      = "SacdIso/SacdPcmRate";
+constexpr auto SettingSacdGainDb       = "SacdIso/SacdGainDb";
+constexpr auto SettingSacdGainWithRg   = "SacdIso/GainWithReplayGain";
+constexpr auto SettingSacdLfeDb        = "SacdIso/LfeDb";
+constexpr auto SettingSacdLogOverloads = "SacdIso/LogOverloads";
+constexpr auto SettingSacdEditedMaster = "SacdIso/EditedMaster";
 
 constexpr int DefaultSacdPcmRate = 176400;
+constexpr std::array<int, 8> SupportedSacdPcmRates
+    = {44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000};
 
 inline AreaSelection areaSelection()
 {
@@ -44,21 +51,56 @@ inline AreaSelection areaSelection()
     return static_cast<AreaSelection>(std::clamp(value, 0, 2));
 }
 
-//! PCM rate SACD (DSD) audio is converted to: 352800, 176400 or 88200.
+//! PCM rate SACD (DSD) audio is converted to: 44.1k .. 384k Hz.
 inline int sacdPcmRate()
 {
     const FySettings settings;
     const int rate = settings.value(QLatin1String{SettingSacdPcmRate}, DefaultSacdPcmRate).toInt();
-    if(rate == 352800 || rate == 176400 || rate == 88200) {
+    if(std::find(SupportedSacdPcmRates.begin(), SupportedSacdPcmRates.end(), rate) != SupportedSacdPcmRates.end()) {
         return rate;
     }
     return DefaultSacdPcmRate;
 }
 
-//! Gain (dB) applied to SACD PCM output.
+//! Gain (dB) applied to SACD PCM output (-24.0 .. +24.0 dB).
 inline double sacdGainDb()
 {
     const FySettings settings;
     return std::clamp(settings.value(QLatin1String{SettingSacdGainDb}, 0.0).toDouble(), -24.0, 24.0);
+}
+
+//! When false (default), manual SacdGainDb is bypassed if the track already has ReplayGain info.
+inline bool sacdGainWithRg()
+{
+    const FySettings settings;
+    return settings.value(QLatin1String{SettingSacdGainWithRg}, false).toBool();
+}
+
+//! LFE channel adjustment in dB: -10.0, 0.0 (default), or +10.0.
+inline double sacdLfeDb()
+{
+    const FySettings settings;
+    const double value = settings.value(QLatin1String{SettingSacdLfeDb}, 0.0).toDouble();
+    if(value <= -5.0) {
+        return -10.0;
+    }
+    if(value >= 5.0) {
+        return 10.0;
+    }
+    return 0.0;
+}
+
+//! Whether to emit rate-limited warnings when PCM output exceeds +/-1.0 full scale.
+inline bool sacdLogOverloads()
+{
+    const FySettings settings;
+    return settings.value(QLatin1String{SettingSacdLogOverloads}, false).toBool();
+}
+
+//! Edited Master Playback: include Track 1 pregap, inter-track pauses, and area outro.
+inline bool sacdEditedMaster()
+{
+    const FySettings settings;
+    return settings.value(QLatin1String{SettingSacdEditedMaster}, false).toBool();
 }
 } // namespace Fooyin::SacdIso

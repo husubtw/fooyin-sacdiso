@@ -19,9 +19,11 @@
 #pragma once
 
 #include "sacdimage.h"
+#include "sacdisosettings.h"
 
 #include <core/engine/audioinput.h>
 
+#include <array>
 #include <memory>
 #include <vector>
 
@@ -33,6 +35,9 @@ struct SwrContext;
 namespace Fooyin::SacdIso {
 //! Maps a flat subsong index (stereo area first) to an area/track pair.
 bool resolveSacdSubsong(const SacdDisc& disc, int subsong, int& areaIndex, int& trackIndex);
+
+//! Returns whether `areaIndex` is exposed under `selection`, falling back to the available area if needed.
+bool sacdAreaSelected(const SacdDisc& disc, int areaIndex, AreaSelection selection);
 
 class SacdReader : public AudioReader
 {
@@ -47,6 +52,7 @@ public:
 
 private:
     SacdDisc m_disc;
+    AreaSelection m_areaSelection{AreaSelection::Both};
 };
 
 class SacdDecoder : public AudioDecoder
@@ -65,18 +71,15 @@ public:
     AudioBuffer readBuffer(size_t bytes) override;
 
 private:
-    struct Codec
-    {
-        AVCodecContext* ctx{nullptr};
-    };
-
     bool openCodec(bool dst);
     void closeCodecs();
     bool createResampler();
     void destroyResampler();
 
-    //! Decodes one disc frame into native-rate interleaved float samples.
-    bool decodeFrame(const SacdFrame& frame, std::vector<float>& out);
+    //! Decodes one disc frame into raw interleaved DSD (when using FFmpeg 9.1+ AV_SAMPLE_FMT_DSD).
+    bool decodeFrameToDsd(const SacdFrame& frame, const uint8_t*& dataOut, int& samplesOut);
+    //! Decodes one disc frame into native-rate interleaved float samples (legacy FFmpeg < 9.1 fallback).
+    bool decodeFrameToFloat(const SacdFrame& frame, std::vector<float>& out);
     //! Pulls the next frame from the disc and appends converted PCM to the pending buffer.
     bool produce();
     void restartAt(uint32_t targetTimecode, double frameFraction, uint64_t posMs);
@@ -87,8 +90,13 @@ private:
     int m_trackIndex{0};
 
     int m_channels{2};
-    int m_outRate{176400};
+    int m_outRate{DefaultSacdPcmRate};
     float m_gain{1.0F};
+    int m_lfeChannel{-1};
+    float m_lfeGain{1.0F};
+    bool m_logOverloads{false};
+    int m_overloadLogs{0};
+    bool m_useRawDsdSwr{false};
     AudioFormat m_format;
 
     uint32_t m_trackStartLsn{0};
@@ -100,11 +108,14 @@ private:
     uint32_t m_targetTimecode{0};
     uint64_t m_skipOutFrames{0};
 
-    Codec m_codecs[2];
+    std::array<AVCodecContext*, 2> m_codecs{nullptr, nullptr};
     AVPacket* m_packet{nullptr};
     AVFrame* m_frame{nullptr};
     SwrContext* m_swr{nullptr};
 
+    std::vector<uint8_t> m_dsdSilence;
+    std::vector<float> m_native;
+    std::vector<float> m_converted;
     std::vector<float> m_pending;
     size_t m_pendingPos{0};
     bool m_eof{false};
