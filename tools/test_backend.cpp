@@ -123,6 +123,7 @@ int main(int argc, char** argv)
         return 1;
     }
     qputenv("XDG_CONFIG_HOME", tempConfig.path().toUtf8());
+    qputenv("XDG_DATA_HOME", tempConfig.filePath(QStringLiteral("data")).toUtf8());
 
     QCoreApplication app(argc, argv);
     QCoreApplication::setOrganizationName(QStringLiteral("fooyin-test"));

@@ -17,6 +17,7 @@
  */
 
 #include "sacdinput.h"
+#include "sacdmetabase.h"
 
 #include <QLoggingCategory>
 
@@ -146,6 +147,14 @@ QString areaName(const SacdArea& area)
     return area.multichannel ? u"Multichannel"_s : u"Stereo"_s;
 }
 
+SacdMetabaseOptions currentMetabaseOptions()
+{
+    SacdMetabaseOptions opts;
+    opts.storeTagsWithIso = sacdStoreTagsWithIso();
+    opts.linkedTags       = sacdLinkedTags();
+    return opts;
+}
+
 uint32_t clampAddLsn(uint32_t base, uint32_t delta)
 {
     const uint64_t sum = static_cast<uint64_t>(base) + static_cast<uint64_t>(delta);
@@ -223,12 +232,17 @@ QStringList SacdReader::extensions() const
 
 bool SacdReader::canReadCover() const
 {
-    return false;
+    return true;
+}
+
+bool SacdReader::canWriteCover() const
+{
+    return sacdEditableTags();
 }
 
 bool SacdReader::canWriteMetaData() const
 {
-    return false;
+    return sacdEditableTags();
 }
 
 bool SacdReader::init(const AudioSource& source)
@@ -372,7 +386,53 @@ bool SacdReader::readTrack(const AudioSource& source, Track& track)
         track.setBitrate(static_cast<int>(std::min<uint64_t>(kbps, std::numeric_limits<int>::max())));
     }
 
+    if(sacdEditableTags()) {
+        const QString isoPath = !source.filepath.isEmpty() ? source.filepath : track.filepath();
+        const SacdMetabase metabase{m_disc, isoPath, currentMetabaseOptions()};
+        metabase.readTrack(track);
+    }
+
     return true;
+}
+
+QByteArray SacdReader::readCover(const AudioSource& source, const Track& track, Track::Cover cover)
+{
+    if(!sacdEditableTags() || m_disc.md5Hex.isEmpty()) {
+        return {};
+    }
+
+    const QString isoPath = !source.filepath.isEmpty() ? source.filepath : track.filepath();
+    const SacdMetabase metabase{m_disc, isoPath, currentMetabaseOptions()};
+    return metabase.readCover(cover);
+}
+
+bool SacdReader::writeTrack(const AudioSource& source, const Track& track, WriteOptions options)
+{
+    if(!sacdEditableTags() || m_disc.md5Hex.isEmpty()) {
+        return false;
+    }
+
+    int areaIndex{0};
+    int trackIndex{0};
+    if(!resolveSacdSubsong(m_disc, track.subsong(), areaIndex, trackIndex)) {
+        return false;
+    }
+
+    const QString isoPath = !source.filepath.isEmpty() ? source.filepath : track.filepath();
+    const SacdMetabase metabase{m_disc, isoPath, currentMetabaseOptions()};
+    return metabase.writeTrack(track, options);
+}
+
+bool SacdReader::writeCover(const AudioSource& source, const Track& track, const TrackCovers& covers,
+                            WriteOptions /*options*/)
+{
+    if(!sacdEditableTags() || m_disc.md5Hex.isEmpty()) {
+        return false;
+    }
+
+    const QString isoPath = !source.filepath.isEmpty() ? source.filepath : track.filepath();
+    const SacdMetabase metabase{m_disc, isoPath, currentMetabaseOptions()};
+    return metabase.writeCovers(covers);
 }
 
 SacdDecoder::SacdDecoder() = default;

@@ -26,6 +26,8 @@ set(SACDISO_SOURCES
     sacdimage.h
     sacdinput.cpp
     sacdinput.h
+    sacdmetabase.cpp
+    sacdmetabase.h
     sacdisoplugin.cpp
     sacdisoplugin.h
     sacdisosettings.h

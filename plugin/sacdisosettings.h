@@ -39,6 +39,9 @@ constexpr auto SettingSacdGainWithRg   = "SacdIso/GainWithReplayGain";
 constexpr auto SettingSacdLfeDb        = "SacdIso/LfeDb";
 constexpr auto SettingSacdLogOverloads = "SacdIso/LogOverloads";
 constexpr auto SettingSacdEditedMaster = "SacdIso/EditedMaster";
+constexpr auto SettingEditableTags     = "SacdIso/EditableTags";
+constexpr auto SettingStoreTagsWithIso = "SacdIso/StoreTagsWithIso";
+constexpr auto SettingLinkedTags       = "SacdIso/LinkedTags";
 
 constexpr int DefaultSacdPcmRate = 176400;
 constexpr std::array<int, 8> SupportedSacdPcmRates
@@ -102,5 +105,26 @@ inline bool sacdEditedMaster()
 {
     const FySettings settings;
     return settings.value(QLatin1String{SettingSacdEditedMaster}, false).toBool();
+}
+
+//! Whether external XML metabase reading/writing is enabled (foo_input_sacd compatible).
+inline bool sacdEditableTags()
+{
+    const FySettings settings;
+    return settings.value(QLatin1String{SettingEditableTags}, true).toBool();
+}
+
+//! Whether to store the metabase XML next to the .iso instead of in the fooyin data directory.
+inline bool sacdStoreTagsWithIso()
+{
+    const FySettings settings;
+    return settings.value(QLatin1String{SettingStoreTagsWithIso}, false).toBool();
+}
+
+//! Whether to synchronize tags between stereo and multichannel areas when track counts match.
+inline bool sacdLinkedTags()
+{
+    const FySettings settings;
+    return settings.value(QLatin1String{SettingLinkedTags}, true).toBool();
 }
 } // namespace Fooyin::SacdIso

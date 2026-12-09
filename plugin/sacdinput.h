@@ -44,11 +44,16 @@ class SacdReader : public AudioReader
 public:
     [[nodiscard]] QStringList extensions() const override;
     [[nodiscard]] bool canReadCover() const override;
+    [[nodiscard]] bool canWriteCover() const override;
     [[nodiscard]] bool canWriteMetaData() const override;
     [[nodiscard]] int subsongCount() const override;
 
     bool init(const AudioSource& source) override;
     bool readTrack(const AudioSource& source, Track& track) override;
+    QByteArray readCover(const AudioSource& source, const Track& track, Track::Cover cover) override;
+    bool writeTrack(const AudioSource& source, const Track& track, WriteOptions options) override;
+    bool writeCover(const AudioSource& source, const Track& track, const TrackCovers& covers,
+                    WriteOptions options) override;
 
 private:
     SacdDisc m_disc;

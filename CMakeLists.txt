@@ -53,6 +53,7 @@ if(BUILD_TESTING)
         tools/test_backend.cpp
         plugin/sacdimage.cpp
         plugin/sacdinput.cpp
+        plugin/sacdmetabase.cpp
     )
     target_include_directories(test_backend PRIVATE plugin)
     target_include_directories(test_backend SYSTEM PRIVATE ${FFMPEG_INCLUDE_DIRS})
@@ -66,14 +67,35 @@ if(BUILD_TESTING)
                 ${FFMPEG_LIBRARIES}
     )
 
+    add_executable(
+        test_metabase
+        tools/test_metabase.cpp
+        plugin/sacdimage.cpp
+        plugin/sacdinput.cpp
+        plugin/sacdmetabase.cpp
+    )
+    target_include_directories(test_metabase PRIVATE plugin)
+    target_include_directories(test_metabase SYSTEM PRIVATE ${FFMPEG_INCLUDE_DIRS})
+    target_link_directories(test_metabase PRIVATE ${FFMPEG_LIBRARY_DIRS})
+    target_link_libraries(
+        test_metabase
+        PRIVATE Fooyin::Core
+                Fooyin::Utils
+                Qt6::Core
+                Qt6::Network
+                ${FFMPEG_LIBRARIES}
+    )
+
     if(SACDISO_HAVE_FFMPEG_DSD_FMT)
         target_compile_definitions(test_sacd_core PRIVATE SACDISO_HAVE_FFMPEG_DSD_FMT=1)
         target_compile_definitions(test_backend PRIVATE SACDISO_HAVE_FFMPEG_DSD_FMT=1)
+        target_compile_definitions(test_metabase PRIVATE SACDISO_HAVE_FFMPEG_DSD_FMT=1)
     endif()
 
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(test_sacd_core PRIVATE -Wall -Wextra)
         target_compile_options(test_backend PRIVATE -Wall -Wextra)
+        target_compile_options(test_metabase PRIVATE -Wall -Wextra)
     endif()
 
     set(SACD_TEST_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/test_fixtures")
@@ -158,4 +180,10 @@ if(BUILD_TESTING)
                 --emaster "${SACD_TEST_FIXTURE_DIR}/emaster.iso"
     )
     set_tests_properties(sacd_backend_full PROPERTIES FIXTURES_REQUIRED sacd_all_fixtures)
+
+    add_test(
+        NAME sacd_metabase
+        COMMAND $<TARGET_FILE:test_metabase> "${SACD_TEST_FIXTURE_DIR}/basic_2048.iso"
+    )
+    set_tests_properties(sacd_metabase PROPERTIES FIXTURES_REQUIRED sacd_all_fixtures)
 endif()
