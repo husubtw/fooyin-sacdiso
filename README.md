@@ -109,7 +109,6 @@ The plugin uses the `foo_input_sacd` XML metabase schema (`<root><store id="<MD5
 - **Area selection & multi-subsong rescan:** Changing **Preferable area** takes effect on the next library scan. In fooyin `0.16.0`, `Track::uniqueFilepath()` does not include the subsong index for non-CUE/non-chapter multi-subsong files, so if you change the area selection for an already-scanned `.iso`, remove and re-add the folder (or reload the library) rather than relying on an in-place rescan.
 - **Editing tags while playing an `.iso`:** In fooyin `0.16.0`, deferred metadata writes for an actively playing file are keyed by physical file path (not subsong), so editing multiple subsongs of the same `.iso` while it is playing only flushes the last edited subsong when playback stops. Pause/stop playback before bulk-editing tags on the playing `.iso`.
 - **PCM output only:** fooyin's audio engine is PCM-only; DSD is decoded to PCM (no native DSD/DoP passthrough).
-- **DVD-Audio:** Not supported.
 
 ## Development & Tests
 
