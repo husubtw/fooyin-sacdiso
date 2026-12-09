@@ -22,6 +22,7 @@
 
 #include <QDialog>
 
+class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 
@@ -36,9 +37,18 @@ public:
     void accept() override;
 
 private:
+    void updateTaggingControls();
+
     FySettings m_settings;
-    QComboBox* m_areas;
     QComboBox* m_rate;
     QDoubleSpinBox* m_gain;
+    QCheckBox* m_gainWithRg;
+    QComboBox* m_lfe;
+    QCheckBox* m_logOverloads;
+    QComboBox* m_areas;
+    QCheckBox* m_editedMaster;
+    QCheckBox* m_editableTags;
+    QCheckBox* m_storeTagsWithIso;
+    QCheckBox* m_linkedTags;
 };
 } // namespace Fooyin::SacdIso

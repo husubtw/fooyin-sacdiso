@@ -20,70 +20,142 @@
 
 #include "sacdisosettings.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QLabel>
+#include <QVBoxLayout>
+
+#include <algorithm>
 
 using namespace Qt::StringLiterals;
 
 namespace Fooyin::SacdIso {
 SacdIsoSettingsDialog::SacdIsoSettingsDialog(QWidget* parent)
     : QDialog{parent}
-    , m_areas{new QComboBox(this)}
     , m_rate{new QComboBox(this)}
     , m_gain{new QDoubleSpinBox(this)}
+    , m_gainWithRg{new QCheckBox(tr("Apply gain when ReplayGain is present"), this)}
+    , m_lfe{new QComboBox(this)}
+    , m_logOverloads{new QCheckBox(tr("Log overloads"), this)}
+    , m_areas{new QComboBox(this)}
+    , m_editedMaster{new QCheckBox(tr("Edited Master playback"), this)}
+    , m_editableTags{new QCheckBox(tr("Editable tags (XML metabase)"), this)}
+    , m_storeTagsWithIso{new QCheckBox(tr("Store tags with ISO (.xml alongside image)"), this)}
+    , m_linkedTags{new QCheckBox(tr("Linked 2CH/MCH tags"), this)}
 {
     setWindowTitle(tr("SACD ISO Settings"));
+    setMinimumWidth(440);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     QObject::connect(buttons, &QDialogButtonBox::accepted, this, &SacdIsoSettingsDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, this, &SacdIsoSettingsDialog::reject);
 
-    auto* sacdGroup  = new QGroupBox(tr("Super Audio CD"), this);
-    auto* sacdLayout = new QGridLayout(sacdGroup);
+    // 1. Output (PCM)
+    auto* outputGroup  = new QGroupBox(tr("Output (PCM)"), this);
+    auto* outputLayout = new QGridLayout(outputGroup);
 
-    m_areas->addItem(tr("Stereo and multichannel"), static_cast<int>(AreaSelection::Both));
-    m_areas->addItem(tr("Stereo only"), static_cast<int>(AreaSelection::StereoOnly));
-    m_areas->addItem(tr("Multichannel only"), static_cast<int>(AreaSelection::MultichannelOnly));
-
+    m_rate->addItem(tr("384.0 kHz"), 384000);
     m_rate->addItem(tr("352.8 kHz"), 352800);
+    m_rate->addItem(tr("192.0 kHz"), 192000);
     m_rate->addItem(tr("176.4 kHz"), 176400);
+    m_rate->addItem(tr("96.0 kHz"), 96000);
     m_rate->addItem(tr("88.2 kHz"), 88200);
+    m_rate->addItem(tr("48.0 kHz"), 48000);
+    m_rate->addItem(tr("44.1 kHz"), 44100);
 
     m_gain->setRange(-24.0, 24.0);
     m_gain->setSingleStep(0.5);
     m_gain->setDecimals(1);
     m_gain->setSuffix(u" dB"_s);
 
+    m_lfe->addItem(tr("-10 dB"), -10.0);
+    m_lfe->addItem(tr("0 dB (Unchanged)"), 0.0);
+    m_lfe->addItem(tr("+10 dB"), 10.0);
+
     int row{0};
-    sacdLayout->addWidget(new QLabel(tr("Audio areas") + u":"_s, this), row, 0);
-    sacdLayout->addWidget(m_areas, row++, 1);
-    sacdLayout->addWidget(new QLabel(tr("DSD to PCM sample rate") + u":"_s, this), row, 0);
-    sacdLayout->addWidget(m_rate, row++, 1);
-    sacdLayout->addWidget(new QLabel(tr("Gain") + u":"_s, this), row, 0);
-    sacdLayout->addWidget(m_gain, row++, 1);
-    sacdLayout->addWidget(new QLabel(tr("Area selection applies the next time the library is scanned."), this), row++,
-                          0, 1, 2);
-    sacdLayout->setColumnStretch(2, 1);
+    outputLayout->addWidget(new QLabel(tr("PCM sample rate") + u":"_s, this), row, 0);
+    outputLayout->addWidget(m_rate, row++, 1);
+    outputLayout->addWidget(new QLabel(tr("Gain") + u":"_s, this), row, 0);
+    outputLayout->addWidget(m_gain, row++, 1);
+    outputLayout->addWidget(m_gainWithRg, row++, 0, 1, 2);
+    outputLayout->addWidget(new QLabel(tr("LFE adjust") + u":"_s, this), row, 0);
+    outputLayout->addWidget(m_lfe, row++, 1);
+    outputLayout->addWidget(m_logOverloads, row++, 0, 1, 2);
+    outputLayout->setColumnStretch(1, 1);
 
-    auto* layout = new QGridLayout(this);
-    layout->setSizeConstraint(QLayout::SetFixedSize);
-    layout->addWidget(sacdGroup, 0, 0);
-    layout->addWidget(buttons, 1, 0, Qt::AlignBottom);
+    // 2. Input / Playback
+    auto* inputGroup  = new QGroupBox(tr("Input / Playback"), this);
+    auto* inputLayout = new QGridLayout(inputGroup);
 
-    m_areas->setCurrentIndex(std::max(0, m_areas->findData(static_cast<int>(areaSelection()))));
+    m_areas->addItem(tr("Stereo and multichannel"), static_cast<int>(AreaSelection::Both));
+    m_areas->addItem(tr("Stereo only"), static_cast<int>(AreaSelection::StereoOnly));
+    m_areas->addItem(tr("Multichannel only"), static_cast<int>(AreaSelection::MultichannelOnly));
+
+    row = 0;
+    inputLayout->addWidget(new QLabel(tr("Preferable area") + u":"_s, this), row, 0);
+    inputLayout->addWidget(m_areas, row++, 1);
+    inputLayout->addWidget(m_editedMaster, row++, 0, 1, 2);
+    inputLayout->setColumnStretch(1, 1);
+
+    // 3. Tagging (XML Metabase)
+    auto* taggingGroup  = new QGroupBox(tr("Tagging (XML Metabase)"), this);
+    auto* taggingLayout = new QVBoxLayout(taggingGroup);
+
+    auto* noteLabel = new QLabel(
+        tr("Area selection applies on the next library scan. Tag and cover edits are stored in external XML files "
+           "without modifying the .iso, but fooyin requires the .iso file to be writable to allow tag or cover writes."),
+        this);
+    noteLabel->setWordWrap(true);
+
+    taggingLayout->addWidget(m_editableTags);
+    taggingLayout->addWidget(m_storeTagsWithIso);
+    taggingLayout->addWidget(m_linkedTags);
+    taggingLayout->addWidget(noteLabel);
+
+    QObject::connect(m_editableTags, &QCheckBox::toggled, this, &SacdIsoSettingsDialog::updateTaggingControls);
+
+    auto* layout = new QVBoxLayout(this);
+    layout->addWidget(outputGroup);
+    layout->addWidget(inputGroup);
+    layout->addWidget(taggingGroup);
+    layout->addWidget(buttons);
+
     m_rate->setCurrentIndex(std::max(0, m_rate->findData(sacdPcmRate())));
     m_gain->setValue(sacdGainDb());
+    m_gainWithRg->setChecked(sacdGainWithRg());
+    m_lfe->setCurrentIndex(std::max(0, m_lfe->findData(sacdLfeDb())));
+    m_logOverloads->setChecked(sacdLogOverloads());
+    m_areas->setCurrentIndex(std::max(0, m_areas->findData(static_cast<int>(areaSelection()))));
+    m_editedMaster->setChecked(sacdEditedMaster());
+    m_editableTags->setChecked(sacdEditableTags());
+    m_storeTagsWithIso->setChecked(sacdStoreTagsWithIso());
+    m_linkedTags->setChecked(sacdLinkedTags());
+    updateTaggingControls();
+}
+
+void SacdIsoSettingsDialog::updateTaggingControls()
+{
+    const bool enabled = m_editableTags->isChecked();
+    m_storeTagsWithIso->setEnabled(enabled);
+    m_linkedTags->setEnabled(enabled);
 }
 
 void SacdIsoSettingsDialog::accept()
 {
-    m_settings.setValue(QLatin1String{SettingAreaSelection}, m_areas->currentData().toInt());
     m_settings.setValue(QLatin1String{SettingSacdPcmRate}, m_rate->currentData().toInt());
     m_settings.setValue(QLatin1String{SettingSacdGainDb}, m_gain->value());
+    m_settings.setValue(QLatin1String{SettingSacdGainWithRg}, m_gainWithRg->isChecked());
+    m_settings.setValue(QLatin1String{SettingSacdLfeDb}, m_lfe->currentData().toDouble());
+    m_settings.setValue(QLatin1String{SettingSacdLogOverloads}, m_logOverloads->isChecked());
+    m_settings.setValue(QLatin1String{SettingAreaSelection}, m_areas->currentData().toInt());
+    m_settings.setValue(QLatin1String{SettingSacdEditedMaster}, m_editedMaster->isChecked());
+    m_settings.setValue(QLatin1String{SettingEditableTags}, m_editableTags->isChecked());
+    m_settings.setValue(QLatin1String{SettingStoreTagsWithIso}, m_storeTagsWithIso->isChecked());
+    m_settings.setValue(QLatin1String{SettingLinkedTags}, m_linkedTags->isChecked());
 
     done(Accepted);
 }
