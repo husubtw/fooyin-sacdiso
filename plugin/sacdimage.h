@@ -171,8 +171,6 @@ public:
     //! Returns the next complete frame, or false when the sector range is exhausted.
     bool next(SacdFrame& frame);
 
-    [[nodiscard]] uint32_t droppedFrames() const;
-
     /*!
      * Finds the LSN of the last sector, inside [startLsn, endLsn), which begins a frame whose
      * timecode is <= targetTimecode. Falls back to startLsn.
@@ -209,6 +207,5 @@ private:
 
     std::deque<SacdFrame> m_ready;
     bool m_flushed{false};
-    uint32_t m_dropped{0};
 };
 } // namespace Fooyin::SacdIso

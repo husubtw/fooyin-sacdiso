@@ -147,12 +147,13 @@ QString areaName(const SacdArea& area)
     return area.multichannel ? u"Multichannel"_s : u"Stereo"_s;
 }
 
-SacdMetabaseOptions currentMetabaseOptions()
+SacdMetabase makeMetabase(const SacdDisc& disc, const AudioSource& source, const Track& track)
 {
     SacdMetabaseOptions opts;
     opts.storeTagsWithIso = sacdStoreTagsWithIso();
     opts.linkedTags       = sacdLinkedTags();
-    return opts;
+    const QString isoPath = !source.filepath.isEmpty() ? source.filepath : track.filepath();
+    return {disc, isoPath, std::move(opts)};
 }
 
 uint32_t clampAddLsn(uint32_t base, uint32_t delta)
@@ -357,14 +358,16 @@ bool SacdReader::readTrack(const AudioSource& source, Track& track)
     }
 
     // Duration
+    const bool editedMaster = sacdEditedMaster();
+    const uint32_t startLsn = editedMaster ? info.emasterStartLsn : info.rangeStartLsn;
+    const uint32_t endLsn   = editedMaster ? info.emasterEndLsn : info.rangeEndLsn;
+
     uint64_t durationMs{info.durationMs()};
-    if(!info.hasTimes && source.device) {
+    if((!info.hasTimes || editedMaster) && source.device) {
         uint32_t firstTc{0};
-        if(SacdFrameReader::firstTimecode(source.device, info.rangeStartLsn, info.rangeEndLsn, firstTc,
-                                          m_disc.sectorFormat)) {
+        if(SacdFrameReader::firstTimecode(source.device, startLsn, endLsn, firstTc, m_disc.sectorFormat)) {
             uint32_t endTc{0};
-            if(resolveTrackEndTimecode(source.device, m_disc, area, trackIndex, info.rangeStartLsn, info.rangeEndLsn,
-                                       true, endTc)
+            if(resolveTrackEndTimecode(source.device, m_disc, area, trackIndex, startLsn, endLsn, true, endTc)
                && endTc > firstTc) {
                 durationMs = (static_cast<uint64_t>(endTc - firstTc) * 1000) / SacdFrameRate;
             }
@@ -379,17 +382,15 @@ bool SacdReader::readTrack(const AudioSource& source, Track& track)
     track.setEncoding(u"Lossless"_s);
     track.setTool(u"Super Audio CD"_s);
 
-    if(durationMs > 0 && info.rangeEndLsn >= info.rangeStartLsn) {
-        const uint64_t sectors = static_cast<uint64_t>(info.rangeEndLsn) - static_cast<uint64_t>(info.rangeStartLsn);
+    if(durationMs > 0 && endLsn >= startLsn) {
+        const uint64_t sectors = static_cast<uint64_t>(endLsn) - static_cast<uint64_t>(startLsn);
         const uint64_t bytes   = sectors * static_cast<uint64_t>(SacdSectorSize);
         const uint64_t kbps    = (bytes * 8ULL) / durationMs;
         track.setBitrate(static_cast<int>(std::min<uint64_t>(kbps, std::numeric_limits<int>::max())));
     }
 
     if(sacdEditableTags()) {
-        const QString isoPath = !source.filepath.isEmpty() ? source.filepath : track.filepath();
-        const SacdMetabase metabase{m_disc, isoPath, currentMetabaseOptions()};
-        metabase.readTrack(track);
+        makeMetabase(m_disc, source, track).readTrack(track);
     }
 
     return true;
@@ -401,9 +402,7 @@ QByteArray SacdReader::readCover(const AudioSource& source, const Track& track, 
         return {};
     }
 
-    const QString isoPath = !source.filepath.isEmpty() ? source.filepath : track.filepath();
-    const SacdMetabase metabase{m_disc, isoPath, currentMetabaseOptions()};
-    return metabase.readCover(cover);
+    return makeMetabase(m_disc, source, track).readCover(cover);
 }
 
 bool SacdReader::writeTrack(const AudioSource& source, const Track& track, WriteOptions options)
@@ -418,9 +417,7 @@ bool SacdReader::writeTrack(const AudioSource& source, const Track& track, Write
         return false;
     }
 
-    const QString isoPath = !source.filepath.isEmpty() ? source.filepath : track.filepath();
-    const SacdMetabase metabase{m_disc, isoPath, currentMetabaseOptions()};
-    return metabase.writeTrack(track, options);
+    return makeMetabase(m_disc, source, track).writeTrack(track, options);
 }
 
 bool SacdReader::writeCover(const AudioSource& source, const Track& track, const TrackCovers& covers,
@@ -430,9 +427,7 @@ bool SacdReader::writeCover(const AudioSource& source, const Track& track, const
         return false;
     }
 
-    const QString isoPath = !source.filepath.isEmpty() ? source.filepath : track.filepath();
-    const SacdMetabase metabase{m_disc, isoPath, currentMetabaseOptions()};
-    return metabase.writeCovers(covers);
+    return makeMetabase(m_disc, source, track).writeCovers(covers);
 }
 
 SacdDecoder::SacdDecoder() = default;
@@ -488,6 +483,10 @@ bool SacdDecoder::openCodec(bool dst)
 #if SACDISO_USE_FFMPEG_DSD_FMT
     if(m_useRawDsdSwr && ctx->sample_fmt != AV_SAMPLE_FMT_DSD) {
         m_useRawDsdSwr = false;
+        if(m_swr && !createResampler()) {
+            avcodec_free_context(&ctx);
+            return false;
+        }
     }
 #endif
 
@@ -798,7 +797,7 @@ bool SacdDecoder::decodeFrameToDsd(const SacdFrame& frame, const uint8_t*& dataO
         return false;
     }
 
-    if(!openCodec(true)) {
+    if(!openCodec(true) || !m_useRawDsdSwr) {
         return false;
     }
 
@@ -1019,18 +1018,9 @@ bool SacdDecoder::produce()
         const float* outData = nullptr;
         int outFrames        = 0;
 
-        if(m_useRawDsdSwr) {
-            const uint8_t* dsdData = nullptr;
-            int dsdSamples         = 0;
-            if(!decodeFrameToDsd(frame, dsdData, dsdSamples)) {
-                if(++m_decodeErrors <= 5) {
-                    qCWarning(SACD_DEC) << "Failed to decode frame at timecode" << frame.timecode;
-                }
-                dsdData    = m_dsdSilence.data();
-                dsdSamples = SacdBytesPerChannelDsd;
-            }
-
-            const int est = swr_get_out_samples(m_swr, dsdSamples);
+        const auto convertWithSwr = [this](const uint8_t* inPtr, int inSamples, const float*& dstData,
+                                           int& dstFrames) -> bool {
+            const int est = swr_get_out_samples(m_swr, inSamples);
             if(est < 0) {
                 qCWarning(SACD_DEC) << "swr_get_out_samples failed:" << est;
                 m_eof = true;
@@ -1040,15 +1030,35 @@ bool SacdDecoder::produce()
             const int capacity = est + 64;
             m_converted.resize(static_cast<size_t>(capacity) * static_cast<size_t>(m_channels));
             auto* outPtr = reinterpret_cast<uint8_t*>(m_converted.data());
-            const int n  = swr_convert(m_swr, &outPtr, capacity, &dsdData, dsdSamples);
+            const int n  = swr_convert(m_swr, &outPtr, capacity, &inPtr, inSamples);
             if(n < 0) {
                 m_eof = true;
                 return false;
             }
-            outData   = m_converted.data();
-            outFrames = n;
+            dstData   = m_converted.data();
+            dstFrames = n;
+            return true;
+        };
+
+        if(m_useRawDsdSwr) {
+            const uint8_t* dsdData = nullptr;
+            int dsdSamples         = 0;
+            const bool decoded     = decodeFrameToDsd(frame, dsdData, dsdSamples);
+            if(m_useRawDsdSwr) {
+                if(!decoded) {
+                    if(++m_decodeErrors <= 5) {
+                        qCWarning(SACD_DEC) << "Failed to decode frame at timecode" << frame.timecode;
+                    }
+                    dsdData    = m_dsdSilence.data();
+                    dsdSamples = SacdBytesPerChannelDsd;
+                }
+                if(!convertWithSwr(dsdData, dsdSamples, outData, outFrames)) {
+                    return false;
+                }
+            }
         }
-        else {
+
+        if(!m_useRawDsdSwr) {
             if(!decodeFrameToFloat(frame, m_native)) {
                 if(++m_decodeErrors <= 5) {
                     qCWarning(SACD_DEC) << "Failed to decode frame at timecode" << frame.timecode;
@@ -1059,25 +1069,9 @@ bool SacdDecoder::produce()
             outData   = m_native.data();
             outFrames = static_cast<int>(m_native.size() / static_cast<size_t>(m_channels));
 
-            if(m_swr) {
-                const int est = swr_get_out_samples(m_swr, outFrames);
-                if(est < 0) {
-                    qCWarning(SACD_DEC) << "swr_get_out_samples failed:" << est;
-                    m_eof = true;
-                    return false;
-                }
-
-                const int capacity = est + 64;
-                m_converted.resize(static_cast<size_t>(capacity) * static_cast<size_t>(m_channels));
-                auto* outPtr      = reinterpret_cast<uint8_t*>(m_converted.data());
-                const auto* inPtr = reinterpret_cast<const uint8_t*>(m_native.data());
-                const int n       = swr_convert(m_swr, &outPtr, capacity, &inPtr, outFrames);
-                if(n < 0) {
-                    m_eof = true;
-                    return false;
-                }
-                outData   = m_converted.data();
-                outFrames = n;
+            if(m_swr
+               && !convertWithSwr(reinterpret_cast<const uint8_t*>(m_native.data()), outFrames, outData, outFrames)) {
+                return false;
             }
         }
 

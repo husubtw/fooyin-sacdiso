@@ -63,6 +63,13 @@ SacdDisc makeTwoAreaDisc(int stereoTracks, int multiTracks, const QString& md5He
     return disc;
 }
 
+void testDefaultSettings()
+{
+    CHECK(sacdEditableTags(), "default EditableTags == true");
+    CHECK(!sacdStoreTagsWithIso(), "default StoreTagsWithIso == false");
+    CHECK(sacdLinkedTags(), "default LinkedTags == true");
+}
+
 void testMissingFileReadDoesNotCreateXml()
 {
     QTemporaryDir dir;
@@ -158,10 +165,18 @@ void testParseRawFooInputSacdXmlAndPreserveUnknownNodes()
     CHECK(t1.extraTag(u"CUSTOM_NOTE"_s) == (QStringList{u"Val1"_s, u"Val2"_s}), "custom extra tag parsed");
     CHECK(mb.readCover(Track::Cover::Front) == frontBytes, "front cover decoded from CDATA base64");
 
-    // Edit Track 1 and save atomically; verify Track 2 and unknown albumart id="2" & id="6" are preserved,
+    // Edit Track 1 with multi-line comment & XML special chars and save atomically;
+    // verify Track 1 round-trips, Track 2 and unknown albumart id="2" & id="6" are preserved,
     // and store/@id is written in uppercase.
-    t1.setTitle(u"Track One Updated"_s);
+    t1.setTitle(u"Track One & <Updated> \"Q\""_s);
+    t1.setComment(u"Saved 1\r\nSaved 2\nSaved 3 & <ok>"_s);
     CHECK(mb.writeTrack(t1, AudioReader::Metadata), "writeTrack succeeds");
+
+    Track t1Reload{dir.filePath(u"album.iso"_s), 0};
+    CHECK(mb.readTrack(t1Reload), "readTrack reloads edited track 1");
+    CHECK(t1Reload.title() == "Track One & <Updated> \"Q\""_L1, "XML special chars round-trip in title");
+    CHECK(t1Reload.comment() == "Saved 1\r\nSaved 2\nSaved 3 & <ok>"_L1,
+          "multi-line comment & special chars round-trip");
 
     Track t2{dir.filePath(u"album.iso"_s), 1};
     CHECK(mb.readTrack(t2), "readTrack for untouched track 2 succeeds after saving track 1");
@@ -312,6 +327,16 @@ void testCoverWriteReplaceDelete()
     CHECK(mb.readCover(Track::Cover::Artist) == artist, "artist cover read back");
     CHECK(mb.readCover(Track::Cover::Other) == other, "other cover read back");
 
+    {
+        QFile covXml{mb.xmlFilePath()};
+        CHECK(covXml.open(QIODevice::ReadOnly), "open cover xml");
+        const QString txt = QString::fromUtf8(covXml.readAll());
+        CHECK(txt.contains(u"<albumart id=\"0\">"_s), "Other mapped to albumart id=0");
+        CHECK(txt.contains(u"<albumart id=\"3\">"_s), "Front mapped to albumart id=3");
+        CHECK(txt.contains(u"<albumart id=\"4\">"_s), "Back mapped to albumart id=4");
+        CHECK(txt.contains(u"<albumart id=\"8\">"_s), "Artist mapped to albumart id=8");
+    }
+
     // Replace Front and delete Back
     const QByteArray front2 = QByteArrayLiteral("FRONT_IMG_2_REPLACED");
     TrackCovers update;
@@ -404,6 +429,17 @@ void testLinked2ChMchAndBugFixes()
     CHECK(readMch1.hasTrackPeak() && std::abs(readMch1.rgTrackPeak() - 0.75F) < 1e-5F,
           "linked MCH ReplayGain peak NOT overwritten");
 
+    // Playcount is per-stream: updating stereo track 1 playCount must NOT clobber MCH track 3 playCount.
+    Track mchPc{dir.filePath(u"sym.iso"_s), 2};
+    mchPc.setPlayCount(9);
+    CHECK(mbUnlinked.writeTrack(mchPc, AudioReader::Playcount), "seed MCH playcount");
+    Track stPc{dir.filePath(u"sym.iso"_s), 0};
+    stPc.setPlayCount(2);
+    CHECK(mbLinked.writeTrack(stPc, AudioReader::Playcount), "write stereo playcount with linkedTags=true");
+    Track checkMchPc{dir.filePath(u"sym.iso"_s), 2};
+    CHECK(mbLinked.readTrack(checkMchPc) && checkMchPc.playCount() == 9,
+          "linked MCH playcount NOT overwritten by stereo playcount");
+
     // Bug 2 fix: empty <track id="2"> removal must remove ONLY id="2" and NEVER id="1".
     Track st2{dir.filePath(u"sym.iso"_s), 1}; // xml id 2
     st2.setTitle(u"Temp Track 2"_s);
@@ -468,6 +504,81 @@ void testStoreTagsWithIsoOneWayCopy()
     Track verifyProfile{isoPath, 0};
     CHECK(mbProfile.readTrack(verifyProfile) && verifyProfile.title() == "From Profile"_L1,
           "profile XML still has original title");
+}
+
+void testSafetyGuardsAndStatClearing()
+{
+    QTemporaryDir dir;
+    CHECK(dir.isValid(), "temp dir valid");
+
+    const QString md5     = u"ABCDEF0123456789ABCDEF0123456789"_s;
+    const SacdDisc disc   = makeTwoAreaDisc(1, 0, md5);
+    const QString isoPath = dir.filePath(u"Guard.iso"_s);
+    const QString xmlPath = dir.filePath(u"Guard.xml"_s);
+
+    SacdMetabaseOptions opts;
+    opts.metabaseDirOverride = dir.filePath(u"sacd_metabase"_s);
+    opts.storeTagsWithIso    = true;
+    const SacdMetabase mb{disc, isoPath, opts};
+
+    Track t{isoPath, 0};
+    t.setTitle(u"Attempted Write"_s);
+    TrackCovers cov;
+    cov[Track::Cover::Front] = {.mimeType = u"image/jpeg"_s, .data = QByteArrayLiteral("IMG")};
+
+    const auto assertRefusedUntouched = [&](const QByteArray& content, const char* label) {
+        {
+            QFile f{xmlPath};
+            CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate), label);
+            f.write(content);
+        }
+        CHECK(!mb.writeTrack(t, AudioReader::Metadata), label);
+        CHECK(!mb.writeCovers(cov), label);
+        QFile f{xmlPath};
+        CHECK(f.open(QIODevice::ReadOnly) && f.readAll() == content, label);
+    };
+
+    // 1. Malformed XML
+    assertRefusedUntouched(QByteArrayLiteral("<root><store id=\"broken"), "malformed XML refused without corruption");
+    Track readMalformed{isoPath, 0};
+    CHECK(!mb.readTrack(readMalformed), "readTrack returns false on malformed XML");
+
+    // 2. Unrelated XML with no <store> element
+    assertRefusedUntouched(QByteArrayLiteral("<?xml version=\"1.0\"?><album><title>Other App</title></album>"),
+                           "unrelated XML without <store> refused");
+
+    // 3. Foreign <store id="...">
+    assertRefusedUntouched(
+        QByteArrayLiteral("<?xml version=\"1.0\"?><root><store id=\"00000000000000000000000000000000\" "
+                          "type=\"SACD\" version=\"1.2\"/></root>"),
+        "foreign <store id> refused");
+
+    // 4. Multi-store XML containing both matching and foreign <store>
+    assertRefusedUntouched(
+        QByteArrayLiteral("<?xml version=\"1.0\"?><root>"
+                          "<store id=\"ABCDEF0123456789ABCDEF0123456789\" type=\"SACD\" version=\"1.2\"/>"
+                          "<store id=\"00000000000000000000000000000000\" type=\"SACD\" version=\"1.2\"/>"
+                          "</root>"),
+        "multi-store XML refused");
+
+    // 5. Clearing rating (0) and playCount (0) removes them from XML.
+    QFile::remove(xmlPath);
+    Track statTrack{isoPath, 0};
+    statTrack.setTitle(u"Stats"_s);
+    statTrack.setRating(0.8F);
+    statTrack.setPlayCount(4);
+    CHECK(mb.writeTrack(statTrack, AudioReader::Metadata | AudioReader::Rating | AudioReader::Playcount),
+          "write metadata + rating + playcount");
+
+    statTrack.setRating(0.0F);
+    statTrack.setPlayCount(0);
+    CHECK(mb.writeTrack(statTrack, AudioReader::Rating | AudioReader::Playcount), "clear rating + playcount");
+
+    Track statReload{isoPath, 0};
+    CHECK(mb.readTrack(statReload), "reload after clearing stats");
+    CHECK(statReload.title() == "Stats"_L1, "title preserved after clearing stats");
+    CHECK(statReload.rating() <= 0.0F, "rating cleared");
+    CHECK(statReload.playCount() == 0, "playcount cleared");
 }
 
 void testSacdReaderRoundTrip(const QString& fixtureIsoPath)
@@ -546,6 +657,25 @@ void testSacdReaderRoundTrip(const QString& fixtureIsoPath)
     CHECK(std::abs(reread2.rating() - 0.8F) < 0.01F, "Playcount write preserved rating");
     CHECK(reread2.playCount() == 5, "Playcount read back");
 
+    // Clearing TOC-populated fields (date, LABEL, ISRC) must persist across reload instead of reverting to TOC.
+    CHECK(!reread2.date().isEmpty(), "fixture ISO has TOC date");
+    CHECK(!reread2.extraTag(u"ISRC"_s).isEmpty(), "fixture ISO has TOC ISRC");
+    Track clearedToc = reread2;
+    clearedToc.setDate({});
+    clearedToc.setYear(0);
+    clearedToc.setComment({});
+    clearedToc.removeExtraTag(u"ISRC"_s);
+    clearedToc.removeExtraTag(u"LABEL"_s);
+    CHECK(reader.writeTrack(src, clearedToc, AudioReader::Metadata), "writeTrack clearing TOC fields succeeds");
+
+    Track rereadCleared{isoCopy, 0};
+    CHECK(reader.readTrack(src, rereadCleared), "readTrack after clearing TOC fields");
+    CHECK(rereadCleared.title() == "Alpha Edited"_L1, "kept title intact after clearing TOC fields");
+    CHECK(rereadCleared.date().isEmpty() && rereadCleared.year() == 0, "cleared TOC date stays empty on reload");
+    CHECK(rereadCleared.comment().isEmpty(), "cleared TOC comment stays empty on reload");
+    CHECK(rereadCleared.extraTag(u"ISRC"_s).isEmpty(), "cleared TOC ISRC stays empty on reload");
+    CHECK(rereadCleared.extraTag(u"LABEL"_s).isEmpty(), "cleared TOC LABEL stays empty on reload");
+
     // writeCover: add, replace, delete.
     const QByteArray coverFront1 = QByteArrayLiteral("SACD_FRONT_1");
     const QByteArray coverBack1  = QByteArrayLiteral("SACD_BACK_1");
@@ -611,12 +741,14 @@ int main(int argc, char** argv)
 
     const QString fixtureIso = (argc > 1) ? QString::fromLocal8Bit(argv[1]) : QString{};
 
+    testDefaultSettings();
     testMissingFileReadDoesNotCreateXml();
     testParseRawFooInputSacdXmlAndPreserveUnknownNodes();
     testReplayGainWriteOptionsAndExtraTags();
     testCoverWriteReplaceDelete();
     testLinked2ChMchAndBugFixes();
     testStoreTagsWithIsoOneWayCopy();
+    testSafetyGuardsAndStatClearing();
     if(!fixtureIso.isEmpty()) {
         testSacdReaderRoundTrip(fixtureIso);
     }

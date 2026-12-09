@@ -388,6 +388,15 @@ int main(int argc, char** argv)
               QStringLiteral("EMaster track 0 includes pregap + inter-track pause (%1 vs %2 samples)")
                   .arg(emaster.pcm.size())
                   .arg(normal.pcm.size()));
+
+        SacdReader rd;
+        fe.seek(0);
+        AudioSource src{fe.fileName(), &fe};
+        check(rd.init(src), QStringLiteral("EMaster reader init"));
+        Track tEmaster(fe.fileName(), 0);
+        check(rd.readTrack(src, tEmaster), QStringLiteral("EMaster readTrack"));
+        check(tEmaster.duration() >= 600,
+              QStringLiteral("EMaster readTrack duration includes pregap+pause (%1 ms)").arg(tEmaster.duration()));
     }
 
     if(errors == 0) {

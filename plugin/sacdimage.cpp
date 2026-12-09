@@ -740,11 +740,6 @@ void SacdFrameReader::reset(uint32_t startLsn, uint32_t endLsn)
     m_ready.clear();
 }
 
-uint32_t SacdFrameReader::droppedFrames() const
-{
-    return m_dropped;
-}
-
 bool SacdFrameReader::fillBlock()
 {
     if(m_nextLsn >= m_endLsn) {
@@ -791,9 +786,6 @@ void SacdFrameReader::finishFrame()
         frame.data     = std::move(m_cur);
         m_ready.push_back(std::move(frame));
     }
-    else {
-        ++m_dropped;
-    }
 
     m_cur.clear();
     m_cur.reserve(static_cast<qsizetype>(std::max(m_channels, 1)) * SacdBytesPerChannelDsd + 1);
@@ -805,7 +797,6 @@ void SacdFrameReader::processSector(const uint8_t* sector)
     const auto h = parseSector(sector);
     if(!h.valid) {
         m_started = false;
-        ++m_dropped;
         return;
     }
 
@@ -818,7 +809,6 @@ void SacdFrameReader::processSector(const uint8_t* sector)
 
         if(packet.length > SacdMaxPacketSize || p + packet.length > end) {
             m_started = false;
-            ++m_dropped;
             return;
         }
 
@@ -834,7 +824,6 @@ void SacdFrameReader::processSector(const uint8_t* sector)
                 }
                 else {
                     m_started = false;
-                    ++m_dropped;
                 }
             }
 
@@ -845,7 +834,6 @@ void SacdFrameReader::processSector(const uint8_t* sector)
                 else {
                     m_started = false;
                     m_cur.clear();
-                    ++m_dropped;
                 }
             }
         }

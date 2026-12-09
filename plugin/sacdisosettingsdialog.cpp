@@ -106,8 +106,9 @@ SacdIsoSettingsDialog::SacdIsoSettingsDialog(QWidget* parent)
     auto* taggingLayout = new QVBoxLayout(taggingGroup);
 
     auto* noteLabel = new QLabel(
-        tr("Area selection applies on the next library scan. Tag and cover edits are stored in external XML files "
-           "without modifying the .iso, but fooyin requires the .iso file to be writable to allow tag or cover writes."),
+        tr("Area selection and Edited Master durations apply on the next library scan/reload. Tag and cover edits are "
+           "stored in external XML files without modifying the .iso, but fooyin requires the .iso file to be writable "
+           "to allow tag or cover writes."),
         this);
     noteLabel->setWordWrap(true);
 

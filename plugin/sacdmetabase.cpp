@@ -18,7 +18,6 @@
 
 #include "sacdmetabase.h"
 
-#include <core/constants.h>
 #include <utils/fypaths.h>
 
 #include <QCoreApplication>
@@ -44,9 +43,9 @@ using namespace Qt::StringLiterals;
 
 namespace Fooyin::SacdIso {
 namespace {
-constexpr auto MetabaseDirName  = "sacd_metabase";
-constexpr auto MetabaseType     = "SACD";
-constexpr auto MetabaseVersion  = "1.2";
+constexpr auto MetabaseDirName = "sacd_metabase";
+constexpr auto MetabaseType    = "SACD";
+constexpr auto MetabaseVersion = "1.2";
 
 struct TagEntry
 {
@@ -72,6 +71,51 @@ struct MetabaseDoc
     std::map<int, TrackRecord> tracks;
     std::map<int, QString> albumArtBase64;
 };
+
+QString defaultMetabaseDir()
+{
+    const QString base = Utils::isPortable() ? QCoreApplication::applicationDirPath() + u"/data"_s
+                                             : QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    return QDir::cleanPath(base + u'/' + QLatin1StringView{MetabaseDirName});
+}
+
+int xmlTrackIdForSubsong(int subsong)
+{
+    return subsong >= 0 ? subsong + 1 : 0;
+}
+
+int albumArtIdForCover(Track::Cover cover)
+{
+    switch(cover) {
+        case Track::Cover::Other:
+            return 0;
+        case Track::Cover::Front:
+            return 3;
+        case Track::Cover::Back:
+            return 4;
+        case Track::Cover::Artist:
+            return 8;
+    }
+    return 0;
+}
+
+bool resolveSubsongInDisc(const SacdDisc& disc, int subsong, int& areaIndex, int& trackIndex)
+{
+    if(subsong < 0) {
+        return false;
+    }
+    int remaining = subsong;
+    for(size_t a = 0; a < disc.areas.size(); ++a) {
+        const int count = static_cast<int>(disc.areas[a].tracks.size());
+        if(remaining < count) {
+            areaIndex  = static_cast<int>(a);
+            trackIndex = remaining;
+            return true;
+        }
+        remaining -= count;
+    }
+    return false;
+}
 
 QString decodeXmlNewlines(QString value)
 {
@@ -219,26 +263,33 @@ void eraseMetaMatching(std::vector<TagEntry>& entries, const auto& predicate)
     entries.erase(std::remove_if(entries.begin(), entries.end(), predicate), entries.end());
 }
 
-QString resolvePathWithMigration(const QString& targetPath, const QString& profilePath, bool storeWithIso,
-                                 bool forWrite)
+bool atomicCopyFile(const QString& srcPath, const QString& dstPath)
 {
-    if(targetPath.isEmpty()) {
-        return {};
+    QFile src{srcPath};
+    if(!src.open(QIODevice::ReadOnly)) {
+        return false;
     }
 
-    if(storeWithIso && !QFileInfo::exists(targetPath) && !profilePath.isEmpty() && QFileInfo::exists(profilePath)) {
-        if(!QFile::copy(profilePath, targetPath)) {
-            qCWarning(SACD_MB) << "Failed to copy SACD metabase from" << profilePath << "to" << targetPath;
-            if(!forWrite) {
-                return profilePath;
-            }
-        }
+    const QFileInfo dstInfo{dstPath};
+    if(!QDir().mkpath(dstInfo.absolutePath())) {
+        return false;
     }
 
-    return targetPath;
+    QSaveFile dst{dstPath};
+    if(!dst.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return false;
+    }
+
+    const QByteArray payload = src.readAll();
+    if(src.error() != QFile::NoError || dst.write(payload) != payload.size()) {
+        dst.cancelWriting();
+        return false;
+    }
+
+    return dst.commit();
 }
 
-bool parseXmlFile(const QString& path, const QString& expectedMd5, MetabaseDoc& doc)
+bool parseXmlFile(const QString& path, const QString& expectedMd5, MetabaseDoc& doc, bool loadTracks, bool loadCovers)
 {
     QFile file{path};
     if(!file.exists()) {
@@ -275,22 +326,30 @@ bool parseXmlFile(const QString& path, const QString& expectedMd5, MetabaseDoc& 
                     }
                     else {
                         doc.hasForeignStore = true;
+                        xml.skipCurrentElement();
                     }
                 }
             }
             else if(currentTrackId == 0) {
                 if(elem == "track"_L1) {
+                    if(!loadTracks) {
+                        xml.skipCurrentElement();
+                        continue;
+                    }
                     bool ok{false};
                     const int id = xml.attributes().value("id"_L1).toInt(&ok);
                     if(ok && id > 0) {
                         currentTrackId = id;
-                        // Ensure track entry exists while reading its children
                         doc.tracks[currentTrackId];
                     }
                 }
                 else if(elem == "albumart"_L1) {
+                    if(!loadCovers) {
+                        xml.skipCurrentElement();
+                        continue;
+                    }
                     bool ok{false};
-                    const int id = xml.attributes().value("id"_L1).toInt(&ok);
+                    const int id      = xml.attributes().value("id"_L1).toInt(&ok);
                     const QString b64 = xml.readElementText(QXmlStreamReader::IncludeChildElements).trimmed();
                     if(ok && id >= 0 && !b64.isEmpty()) {
                         doc.albumArtBase64[id] = b64;
@@ -335,6 +394,25 @@ bool parseXmlFile(const QString& path, const QString& expectedMd5, MetabaseDoc& 
 
     if(xml.hasError()) {
         qCWarning(SACD_MB) << "XML parse error in" << path << ":" << xml.errorString();
+        return false;
+    }
+
+    return true;
+}
+
+bool loadDocForWrite(const QString& path, const QString& expectedMd5, MetabaseDoc& doc)
+{
+    if(!QFileInfo::exists(path)) {
+        return true;
+    }
+
+    if(!parseXmlFile(path, expectedMd5, doc, true, true)) {
+        return false;
+    }
+
+    // Refuse to overwrite any existing XML that is unrelated (no matching store) or holds other discs' stores.
+    if(!doc.storeMatched || doc.hasForeignStore) {
+        qCWarning(SACD_MB) << "Refusing to overwrite unrelated or multi-store XML:" << path;
         return false;
     }
 
@@ -413,7 +491,7 @@ bool saveXmlFile(const QString& path, const QString& md5Upper, const MetabaseDoc
     return true;
 }
 
-void buildStandardMeta(const Track& track, std::vector<TagEntry>& out)
+void buildStandardMeta(const Track& track, const SacdDisc& disc, int subsong, std::vector<TagEntry>& out)
 {
     const auto addScalar = [&out](const QString& name, const QString& val) {
         if(!val.isEmpty()) {
@@ -448,10 +526,63 @@ void buildStandardMeta(const Track& track, std::vector<TagEntry>& out)
         }
         addMulti(key, values);
     }
+
+    // If the track was completely cleared (no tags at all), leave `out` empty so the `<track>` node is removed.
+    if(out.empty()) {
+        return;
+    }
+
+    // Emit explicit empty tombstones for TOC-populated fields that the user cleared,
+    // so they do not reappear from the Scarletbook TOC on the next reload.
+    int areaIndex{0};
+    int trackIndex{0};
+    if(!resolveSubsongInDisc(disc, subsong, areaIndex, trackIndex)) {
+        return;
+    }
+
+    const auto& area = disc.areas[static_cast<size_t>(areaIndex)];
+    const auto& info = area.tracks[static_cast<size_t>(trackIndex)];
+
+    const auto addClearedIf = [&out](const QString& name, bool hadTocValue, bool isNowEmpty) {
+        if(hadTocValue && isNowEmpty) {
+            out.push_back({.name = name, .value = {}});
+        }
+    };
+
+    const bool hasTocAlbum       = !disc.albumTitle.isEmpty() || !disc.discTitle.isEmpty();
+    const bool hasTocAlbumArtist = !disc.albumArtist.isEmpty() || !disc.discArtist.isEmpty();
+    const bool hasTocArtist      = !info.performer.isEmpty() || hasTocAlbumArtist;
+    const bool hasTocGenre       = !disc.genres.isEmpty() || !info.genre.isEmpty();
+    const bool hasTocDiscSet     = disc.albumSetSize > 1;
+
+    addClearedIf(u"artist"_s, hasTocArtist, joinMultiValue(track.artists()).isEmpty());
+    addClearedIf(u"album"_s, hasTocAlbum, track.album().isEmpty());
+    addClearedIf(u"album artist"_s, hasTocAlbumArtist, joinMultiValue(track.albumArtists()).isEmpty());
+    addClearedIf(u"discnumber"_s, hasTocDiscSet, track.discNumber().isEmpty());
+    addClearedIf(u"totaldiscs"_s, hasTocDiscSet, track.discTotal().isEmpty());
+    addClearedIf(u"date"_s, disc.year > 0, track.date().isEmpty());
+    addClearedIf(u"genre"_s, hasTocGenre, joinMultiValue(track.genres()).isEmpty());
+    addClearedIf(u"composer"_s, !info.composer.isEmpty(), joinMultiValue(track.composers()).isEmpty());
+    addClearedIf(u"comment"_s, !info.message.isEmpty(), track.comment().isEmpty());
+
+    const auto hasNonEmptyExtra = [&extras](const QString& key) {
+        const auto* values = extras.find(key);
+        return values != nullptr && !joinMultiValue(*values).isEmpty();
+    };
+
+    addClearedIf(u"LYRICIST"_s, !info.songwriter.isEmpty(), !hasNonEmptyExtra(u"LYRICIST"_s));
+    addClearedIf(u"ARRANGER"_s, !info.arranger.isEmpty(), !hasNonEmptyExtra(u"ARRANGER"_s));
+    addClearedIf(u"ISRC"_s, !info.isrc.isEmpty(), !hasNonEmptyExtra(u"ISRC"_s));
+    addClearedIf(u"LABEL"_s, !disc.albumPublisher.isEmpty() || !disc.discPublisher.isEmpty(),
+                 !hasNonEmptyExtra(u"LABEL"_s));
+    addClearedIf(u"CATALOGNUMBER"_s, !disc.albumCatalog.isEmpty() || !disc.discCatalog.isEmpty(),
+                 !hasNonEmptyExtra(u"CATALOGNUMBER"_s));
+    addClearedIf(u"COPYRIGHT"_s, !disc.albumCopyright.isEmpty() || !disc.discCopyright.isEmpty(),
+                 !hasNonEmptyExtra(u"COPYRIGHT"_s));
 }
 
-void applyTrackUpdate(MetabaseDoc& doc, int trackId, const Track& track, AudioReader::WriteOptions options,
-                      bool isLinked)
+void applyTrackUpdate(MetabaseDoc& doc, const SacdDisc& disc, int trackId, int subsong, const Track& track,
+                      AudioReader::WriteOptions options, bool isLinked)
 {
     TrackRecord& rec = doc.tracks[trackId];
 
@@ -466,7 +597,7 @@ void applyTrackUpdate(MetabaseDoc& doc, int trackId, const Track& track, AudioRe
         }
 
         std::vector<TagEntry> updated;
-        buildStandardMeta(track, updated);
+        buildStandardMeta(track, disc, subsong, updated);
 
         rec.meta.clear();
         for(auto& entry : updated) {
@@ -489,7 +620,8 @@ void applyTrackUpdate(MetabaseDoc& doc, int trackId, const Track& track, AudioRe
         }
     }
 
-    if(options & AudioReader::Playcount) {
+    // Play count is a per-stream playback statistic; never overwrite the linked area's count.
+    if(!isLinked && (options & AudioReader::Playcount)) {
         eraseMetaMatching(rec.meta, [](const TagEntry& e) { return isPlaycountMetaName(e.name); });
         if(track.playCount() > 0) {
             rec.meta.push_back({.name = u"playcount"_s, .value = QString::number(track.playCount())});
@@ -507,19 +639,6 @@ SacdMetabase::SacdMetabase(const SacdDisc& disc, QString isoFilePath, SacdMetaba
     , m_isoFilePath{std::move(isoFilePath)}
     , m_options{std::move(options)}
 { }
-
-QString SacdMetabase::defaultMetabaseDir()
-{
-    const QString base = Utils::isPortable()
-                             ? QCoreApplication::applicationDirPath() + u"/data"_s
-                             : QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-    return QDir::cleanPath(base + u'/' + QLatin1StringView{MetabaseDirName});
-}
-
-int SacdMetabase::xmlTrackIdForSubsong(int subsong)
-{
-    return subsong >= 0 ? subsong + 1 : 0;
-}
 
 int SacdMetabase::linkedXmlTrackId(const SacdDisc& disc, int xmlTrackId)
 {
@@ -543,21 +662,6 @@ int SacdMetabase::linkedXmlTrackId(const SacdDisc& disc, int xmlTrackId)
     }
     if(xmlTrackId <= count * 2) {
         return xmlTrackId - count;
-    }
-    return 0;
-}
-
-int SacdMetabase::albumArtIdForCover(Track::Cover cover)
-{
-    switch(cover) {
-        case Track::Cover::Other:
-            return 0;
-        case Track::Cover::Front:
-            return 3;
-        case Track::Cover::Back:
-            return 4;
-        case Track::Cover::Artist:
-            return 8;
     }
     return 0;
 }
@@ -588,15 +692,35 @@ QString SacdMetabase::xmlFilePath() const
     return profileXmlFilePath();
 }
 
+QString SacdMetabase::resolvePathWithMigration(bool forWrite) const
+{
+    const QString targetPath = xmlFilePath();
+    if(targetPath.isEmpty()) {
+        return {};
+    }
+
+    if(m_options.storeTagsWithIso) {
+        const QString profilePath = profileXmlFilePath();
+        if(!QFileInfo::exists(targetPath) && !profilePath.isEmpty() && QFileInfo::exists(profilePath)) {
+            if(!atomicCopyFile(profilePath, targetPath)) {
+                qCWarning(SACD_MB) << "Failed to migrate SACD metabase from" << profilePath << "to" << targetPath;
+                return forWrite ? QString{} : profilePath;
+            }
+        }
+    }
+
+    return targetPath;
+}
+
 bool SacdMetabase::readTrack(Track& track) const
 {
-    const QString path = resolvePathWithMigration(xmlFilePath(), profileXmlFilePath(), m_options.storeTagsWithIso, false);
+    const QString path = resolvePathWithMigration(false);
     if(path.isEmpty() || !QFileInfo::exists(path)) {
         return false;
     }
 
     MetabaseDoc doc;
-    if(!parseXmlFile(path, m_disc.md5Hex, doc) || !doc.storeMatched) {
+    if(!parseXmlFile(path, m_disc.md5Hex, doc, true, false) || !doc.storeMatched) {
         return false;
     }
 
@@ -650,6 +774,9 @@ bool SacdMetabase::readTrack(Track& track) const
         }
         else if(lower == "date"_L1) {
             track.setDate(entry.value);
+            if(entry.value.isEmpty()) {
+                track.setYear(0);
+            }
         }
         else if(lower == "genre"_L1) {
             hasGenres = true;
@@ -679,7 +806,8 @@ bool SacdMetabase::readTrack(Track& track) const
             }
         }
         else if(!isDerivedReadOnlyTag(entry.name)) {
-            extraMap[entry.name.toUpper()].append(splitMultiValue(entry.value));
+            auto& list = extraMap[entry.name.toUpper()];
+            list.append(splitMultiValue(entry.value));
         }
     }
 
@@ -731,13 +859,13 @@ bool SacdMetabase::readTrack(Track& track) const
 
 QByteArray SacdMetabase::readCover(Track::Cover cover) const
 {
-    const QString path = resolvePathWithMigration(xmlFilePath(), profileXmlFilePath(), m_options.storeTagsWithIso, false);
+    const QString path = resolvePathWithMigration(false);
     if(path.isEmpty() || !QFileInfo::exists(path)) {
         return {};
     }
 
     MetabaseDoc doc;
-    if(!parseXmlFile(path, m_disc.md5Hex, doc) || !doc.storeMatched) {
+    if(!parseXmlFile(path, m_disc.md5Hex, doc, false, true) || !doc.storeMatched) {
         return {};
     }
 
@@ -755,28 +883,22 @@ bool SacdMetabase::writeTrack(const Track& track, AudioReader::WriteOptions opti
         return true;
     }
 
-    const QString path = resolvePathWithMigration(xmlFilePath(), profileXmlFilePath(), m_options.storeTagsWithIso, true);
+    const QString path = resolvePathWithMigration(true);
     const int trackId  = xmlTrackIdForSubsong(track.subsong());
     if(path.isEmpty() || trackId <= 0) {
         return false;
     }
 
     MetabaseDoc doc;
-    if(QFileInfo::exists(path)) {
-        if(!parseXmlFile(path, m_disc.md5Hex, doc)) {
-            return false;
-        }
-        if(!doc.storeMatched && doc.hasForeignStore) {
-            qCWarning(SACD_MB) << "Refusing to overwrite metabase XML with mismatched store id:" << path;
-            return false;
-        }
+    if(!loadDocForWrite(path, m_disc.md5Hex, doc)) {
+        return false;
     }
 
-    applyTrackUpdate(doc, trackId, track, options, false);
+    applyTrackUpdate(doc, m_disc, trackId, track.subsong(), track, options, false);
 
     if(m_options.linkedTags) {
         if(const int linkedId = linkedXmlTrackId(m_disc, trackId); linkedId > 0) {
-            applyTrackUpdate(doc, linkedId, track, options, true);
+            applyTrackUpdate(doc, m_disc, linkedId, linkedId - 1, track, options, true);
         }
     }
 
@@ -785,20 +907,14 @@ bool SacdMetabase::writeTrack(const Track& track, AudioReader::WriteOptions opti
 
 bool SacdMetabase::writeCovers(const TrackCovers& covers) const
 {
-    const QString path = resolvePathWithMigration(xmlFilePath(), profileXmlFilePath(), m_options.storeTagsWithIso, true);
+    const QString path = resolvePathWithMigration(true);
     if(path.isEmpty()) {
         return false;
     }
 
     MetabaseDoc doc;
-    if(QFileInfo::exists(path)) {
-        if(!parseXmlFile(path, m_disc.md5Hex, doc)) {
-            return false;
-        }
-        if(!doc.storeMatched && doc.hasForeignStore) {
-            qCWarning(SACD_MB) << "Refusing to overwrite metabase XML with mismatched store id:" << path;
-            return false;
-        }
+    if(!loadDocForWrite(path, m_disc.md5Hex, doc)) {
+        return false;
     }
 
     for(const auto& [coverType, image] : covers) {

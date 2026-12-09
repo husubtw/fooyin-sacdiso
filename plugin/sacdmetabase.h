@@ -39,10 +39,7 @@ class SacdMetabase
 public:
     SacdMetabase(const SacdDisc& disc, QString isoFilePath, SacdMetabaseOptions options = {});
 
-    [[nodiscard]] static QString defaultMetabaseDir();
-    [[nodiscard]] static int xmlTrackIdForSubsong(int subsong);
     [[nodiscard]] static int linkedXmlTrackId(const SacdDisc& disc, int xmlTrackId);
-    [[nodiscard]] static int albumArtIdForCover(Track::Cover cover);
 
     [[nodiscard]] QString profileXmlFilePath() const;
     [[nodiscard]] QString xmlFilePath() const;
@@ -53,6 +50,8 @@ public:
     bool writeCovers(const TrackCovers& covers) const;
 
 private:
+    [[nodiscard]] QString resolvePathWithMigration(bool forWrite) const;
+
     const SacdDisc& m_disc;
     QString m_isoFilePath;
     SacdMetabaseOptions m_options;
