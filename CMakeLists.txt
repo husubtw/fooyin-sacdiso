@@ -11,6 +11,8 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+option(SACDISO_BUILD_BUNDLE "Build .fyplugin bundle (overrides target INSTALL_RPATH)" OFF)
+
 find_package(Fooyin REQUIRED)
 if(NOT DEFINED FOOYIN_VERSION OR FOOYIN_VERSION STREQUAL "")
     if(DEFINED Fooyin_VERSION AND NOT Fooyin_VERSION STREQUAL "")
@@ -27,6 +29,18 @@ add_subdirectory(plugin)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(sacdiso PRIVATE -Wall -Wextra)
+endif()
+
+if(SACDISO_BUILD_BUNDLE)
+    if(NOT COMMAND create_fooyin_plugin_bundle)
+        message(FATAL_ERROR "SACDISO_BUILD_BUNDLE requires Fooyin 0.16.0+ (create_fooyin_plugin_bundle not found)")
+    endif()
+    create_fooyin_plugin_bundle(
+        sacdiso
+        NAME fooyin-sacdiso
+        FILES README.md
+        LICENSE_FILES LICENSE
+    )
 endif()
 
 include(CTest)

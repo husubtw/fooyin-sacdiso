@@ -1,0 +1,140 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FOOYIN_SDK_URL: https://github.com/fooyin/fooyin/releases/download/v0.16.0/fooyin-sdk-0.16.0-linux-x64-qt6.4.tar.xz
+  FOOYIN_SDK_SHA256: 4387040034e5dfb99c2bb3b91673b63974a27cf9f9011992da39b6d619fa32e0
+
+jobs:
+  ubuntu-24-04:
+    name: Ubuntu 24.04 (fooyin 0.16.0 SDK + Bundle)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq --yes --no-install-recommends \
+            ca-certificates \
+            cmake \
+            curl \
+            g++ \
+            libarchive13t64 \
+            libavcodec-dev \
+            libavfilter9 \
+            libavformat60 \
+            libavutil-dev \
+            libicu74 \
+            libqcoro6core0t64 \
+            libqcoro6network0t64 \
+            libqt6sql6-sqlite \
+            libqt6svg6 \
+            libswresample-dev \
+            libtag1v5 \
+            ninja-build \
+            pkg-config \
+            python3 \
+            qt6-base-dev \
+            unzip \
+            xz-utils \
+            zlib1g
+
+      - name: Download and verify fooyin SDK
+        run: |
+          mkdir -p "${RUNNER_TEMP}/fooyin-sdk"
+          curl -fsSL "${FOOYIN_SDK_URL}" -o "${RUNNER_TEMP}/fooyin-sdk.tar.xz"
+          echo "${FOOYIN_SDK_SHA256}  ${RUNNER_TEMP}/fooyin-sdk.tar.xz" | sha256sum -c -
+          tar -xJf "${RUNNER_TEMP}/fooyin-sdk.tar.xz" -C "${RUNNER_TEMP}/fooyin-sdk" --strip-components=1
+
+      - name: Configure and build (Release + Tests)
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/fooyin-sdk" \
+            -DBUILD_TESTING=ON
+          cmake --build build
+
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Check plugin linkage (ldd -r)
+        run: |
+          LDD_OUT="$(ldd -r build/plugin/fyplugin_sacdiso.so 2>&1)" || { printf '%s\n' "${LDD_OUT}" >&2; exit 1; }
+          if grep -Eq 'not found|undefined symbol' <<< "${LDD_OUT}"; then
+            printf '%s\n' "${LDD_OUT}" >&2
+            exit 1
+          fi
+
+      - name: Build and verify .fyplugin bundle
+        run: |
+          cmake -S . -B build-bundle -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/fooyin-sdk" \
+            -DSACDISO_BUILD_BUNDLE=ON \
+            -DBUILD_TESTING=OFF
+          cmake --build build-bundle --target package_plugin
+          BUNDLE_LIST="$(unzip -l build-bundle/fooyin-sacdiso-linux-x64.fyplugin)"
+          printf '%s\n' "${BUNDLE_LIST}"
+          grep -Fq 'linux-x64/fyplugin_sacdiso.so' <<< "${BUNDLE_LIST}"
+          grep -Fq 'licenses/LICENSE' <<< "${BUNDLE_LIST}"
+          grep -Fq 'README.md' <<< "${BUNDLE_LIST}"
+          LDD_OUT="$(LD_LIBRARY_PATH="${RUNNER_TEMP}/fooyin-sdk/lib/fooyin" ldd -r build-bundle/plugin/fyplugin_sacdiso.so 2>&1)" \
+            || { printf '%s\n' "${LDD_OUT}" >&2; exit 1; }
+          if grep -Eq 'not found|undefined symbol' <<< "${LDD_OUT}"; then
+            printf '%s\n' "${LDD_OUT}" >&2
+            exit 1
+          fi
+
+  archlinux:
+    name: Arch Linux (System fooyin)
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    steps:
+      - name: Install dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel \
+            cmake \
+            ffmpeg \
+            fooyin \
+            git \
+            ninja \
+            pkgconf \
+            python \
+            qt6-base
+
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Configure and build (Release + Tests)
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=ON
+          cmake --build build
+
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Check plugin linkage (ldd -r)
+        run: |
+          LDD_OUT="$(ldd -r build/plugin/fyplugin_sacdiso.so 2>&1)" || { printf '%s\n' "${LDD_OUT}" >&2; exit 1; }
+          if grep -Eq 'not found|undefined symbol' <<< "${LDD_OUT}"; then
+            printf '%s\n' "${LDD_OUT}" >&2
+            exit 1
+          fi
