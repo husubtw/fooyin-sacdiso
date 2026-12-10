@@ -138,3 +138,47 @@ jobs:
             printf '%s\n' "${LDD_OUT}" >&2
             exit 1
           fi
+
+  fedora-45:
+    name: Fedora 45 (System fooyin-devel)
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:45
+    steps:
+      - name: Install dependencies
+        run: |
+          # Fedora's libavcodec-free omits the DST decoder required by sacd_backend_full;
+          # install RPM Fusion's full FFmpeg build (same SONAME as ffmpeg-free).
+          dnf -y install --no-gpgchecks \
+            "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm"
+          dnf -y install --allowerasing \
+            cmake \
+            ffmpeg-devel \
+            fooyin-devel \
+            gcc-c++ \
+            git \
+            ninja-build \
+            pkgconf-pkg-config \
+            python3 \
+            qt6-qtbase-devel
+
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Configure and build (Release + Tests)
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=ON
+          cmake --build build
+
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Check plugin linkage (ldd -r)
+        run: |
+          LDD_OUT="$(ldd -r build/plugin/fyplugin_sacdiso.so 2>&1)" || { printf '%s\n' "${LDD_OUT}" >&2; exit 1; }
+          if grep -Eq 'not found|undefined symbol' <<< "${LDD_OUT}"; then
+            printf '%s\n' "${LDD_OUT}" >&2
+            exit 1
+          fi
