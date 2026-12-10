@@ -18,8 +18,17 @@ extern "C"
 #include <libavcodec/avcodec.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/samplefmt.h>
+#include <libavutil/version.h>
 #include <libswresample/swresample.h>
 }
+
+#if defined(SACDISO_HAVE_FFMPEG_DSD_FMT)
+#define SACDISO_USE_FFMPEG_DSD_FMT SACDISO_HAVE_FFMPEG_DSD_FMT
+#elif defined(LIBAVUTIL_VERSION_INT) && LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(61, 7, 100)
+#define SACDISO_USE_FFMPEG_DSD_FMT 1
+#else
+#define SACDISO_USE_FFMPEG_DSD_FMT 0
+#endif
 
 using namespace Fooyin::SacdIso;
 
@@ -379,7 +388,7 @@ int main(int argc, char** argv)
             uint32_t first = 0;
             uint32_t last  = 0;
 
-#ifdef SACDISO_HAVE_FFMPEG_DSD_FMT
+#if SACDISO_USE_FFMPEG_DSD_FMT
             AVChannelLayout chLayout{};
             av_channel_layout_default(&chLayout, a.channelCount);
             SwrContext* swr = nullptr;

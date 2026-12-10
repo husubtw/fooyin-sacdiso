@@ -100,11 +100,9 @@ if(BUILD_TESTING)
                 ${FFMPEG_LIBRARIES}
     )
 
-    if(SACDISO_HAVE_FFMPEG_DSD_FMT)
-        target_compile_definitions(test_sacd_core PRIVATE SACDISO_HAVE_FFMPEG_DSD_FMT=1)
-        target_compile_definitions(test_backend PRIVATE SACDISO_HAVE_FFMPEG_DSD_FMT=1)
-        target_compile_definitions(test_metabase PRIVATE SACDISO_HAVE_FFMPEG_DSD_FMT=1)
-    endif()
+    target_compile_definitions(test_sacd_core PRIVATE SACDISO_HAVE_FFMPEG_DSD_FMT=$<BOOL:${SACDISO_HAVE_FFMPEG_DSD_FMT}>)
+    target_compile_definitions(test_backend PRIVATE SACDISO_HAVE_FFMPEG_DSD_FMT=$<BOOL:${SACDISO_HAVE_FFMPEG_DSD_FMT}>)
+    target_compile_definitions(test_metabase PRIVATE SACDISO_HAVE_FFMPEG_DSD_FMT=$<BOOL:${SACDISO_HAVE_FFMPEG_DSD_FMT}>)
 
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(test_sacd_core PRIVATE -Wall -Wextra)

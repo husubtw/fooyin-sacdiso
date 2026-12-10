@@ -55,9 +55,7 @@ else()
     )
 endif()
 
-if(SACDISO_HAVE_FFMPEG_DSD_FMT)
-    target_compile_definitions(sacdiso PRIVATE SACDISO_HAVE_FFMPEG_DSD_FMT=1)
-endif()
+target_compile_definitions(sacdiso PRIVATE SACDISO_HAVE_FFMPEG_DSD_FMT=$<BOOL:${SACDISO_HAVE_FFMPEG_DSD_FMT}>)
 
 target_include_directories(sacdiso SYSTEM PRIVATE ${FFMPEG_INCLUDE_DIRS})
 target_link_directories(sacdiso PRIVATE ${FFMPEG_LIBRARY_DIRS})
