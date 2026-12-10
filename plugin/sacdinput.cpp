@@ -1,4 +1,6 @@
 /*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
  * Fooyin
  * Copyright © 2026, fooyin contributors
  *
@@ -14,6 +16,12 @@
  *
  * You should have received a copy of the GNU General Public License
  * along with Fooyin.  If not, see <http://www.gnu.org/licenses/>.
+ *
+ * Scarletbook loudspeaker_config (0..6) channel mapping and playback option
+ * semantics (gain/ReplayGain interaction, LFE adjustment, overload logging,
+ * Edited Master playback) follow the Scarletbook specification and
+ * foo_input_sacd (foo_input_udsd.cpp, Copyright (c) 2011-2026 Maxim V.
+ * Anisiutkin; LGPL-2.1-or-later).
  */
 
 #include "sacdinput.h"

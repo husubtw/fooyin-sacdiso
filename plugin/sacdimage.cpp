@@ -1,4 +1,6 @@
 /*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
  * Fooyin
  * Copyright © 2026, fooyin contributors
  *
@@ -14,6 +16,12 @@
  *
  * You should have received a copy of the GNU General Public License
  * along with Fooyin.  If not, see <http://www.gnu.org/licenses/>.
+ *
+ * Scarletbook TOC layout, character set indices, and genre table follow the
+ * layout documented by sacd-ripper (Copyright (c) 2010-2014 by respective
+ * authors; GPL-2.0-or-later). 2064-byte PSN detection, Master TOC MD5
+ * calculation, and Edited Master sector range semantics are adapted from
+ * foo_input_sacd (Copyright (c) 2011-2026 Maxim V. Anisiutkin; LGPL-2.1-or-later).
  */
 
 #include "sacdimage.h"

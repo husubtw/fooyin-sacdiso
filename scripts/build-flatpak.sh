@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Build and install the SACD ISO plugin for the Flatpak version of fooyin.
 # Detects the installed fooyin version and KDE runtime automatically.
 #   sh scripts/build-flatpak.sh

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Build and install the SACD ISO plugin for a natively installed fooyin
 # (.deb from the fooyin releases page, distro package, or a self-built fooyin).
 #   sh scripts/build-native.sh            # auto-detects the installed version

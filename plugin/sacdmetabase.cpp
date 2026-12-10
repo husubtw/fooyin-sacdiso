@@ -1,4 +1,6 @@
 /*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
  * Fooyin
  * Copyright © 2026, fooyin contributors
  *
@@ -14,6 +16,11 @@
  *
  * You should have received a copy of the GNU General Public License
  * along with Fooyin.  If not, see <http://www.gnu.org/licenses/>.
+ *
+ * Clean-room Qt6 XML metabase implementation compatible with the XML schema,
+ * album art IDs, tag-linking rules, and sidecar migration semantics of
+ * foo_input_sacd (sacd_metabase.cpp / sacd_albumart.cpp, Copyright (c)
+ * 2011-2025 Maxim V. Anisiutkin; LGPL-2.1-or-later).
  */
 
 #include "sacdmetabase.h"

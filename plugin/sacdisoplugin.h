@@ -1,4 +1,6 @@
 /*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
  * Fooyin
  * Copyright © 2026, fooyin contributors
  *

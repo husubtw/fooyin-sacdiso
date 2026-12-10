@@ -119,6 +119,11 @@ Synthetic test fixtures under `tools/` allow full end-to-end verification withou
 - `tools/test_backend.cpp` — PCM rate (`44.1k..384k`), speaker layout (`0..6`), LFE, gain/ReplayGain bypass, overload logging, seek, and EMaster decode tests.
 - `tools/test_metabase.cpp` — `SacdMetabase` XML schema compatibility, ReplayGain, `WriteOptions`, linked 2CH/MCH bug-fix tests, `StoreTagsWithIso` migration, and full `SacdReader` tag/cover round-trip tests.
 
-## License
+## Credits & License
 
-GPL-3.0-or-later, the same as fooyin. See [LICENSE](LICENSE).
+- **Upstream origin:** Originally created by [herculepirate/fooyin-sacdiso](https://github.com/herculepirate/fooyin-sacdiso). This repository is an independently maintained continuation updated for **fooyin 0.16.0+** (standalone CMake SDK build, 2064-byte PSN support, FFmpeg 9.1 `AV_SAMPLE_FMT_DSD` pipeline, Edited Master playback, and XML metabase support).
+- **[foo_input_sacd](https://sourceforge.net/projects/sacddecoder/)** (Super Audio CD Decoder, Copyright © 2011–2026 Maxim V. Anisiutkin, `LGPL-2.1-or-later`): reference for the compatible external XML metabase schema (`sacd_metabase` v1.2, album art IDs, tag-linking/sidecar migration), 2064-byte PSN and Master TOC MD5 conventions, Edited Master range behavior, and playback options.
+- **[sacd-ripper](https://github.com/sacd-ripper/sacd-ripper)** (`GPL-2.0-or-later`): Scarletbook TOC layout, character set indices, and genre table documentation.
+- **[fooyin](https://github.com/fooyin/fooyin)** (`GPL-3.0-or-later`), **[Qt6](https://www.qt.io/)**, and **[FFmpeg](https://ffmpeg.org/)** (`libavcodec`, `libavutil`, `libswresample`).
+
+Licensed under **GPL-3.0-or-later**, the same as fooyin. See [LICENSE](LICENSE).

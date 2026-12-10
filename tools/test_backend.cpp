@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright © 2026, fooyin contributors
+
 #include "sacdinput.h"
 #include "sacdisosettings.h"
 
