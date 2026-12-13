@@ -20,7 +20,7 @@ Scarletbook Super Audio CD (`.iso`) input plugin for [fooyin](https://github.com
 
 - **Tested platforms:** Linux with fooyin `0.16.0+` (Arch Linux, Fedora 45, Ubuntu 24.04 SDK).
 - **Plugin ABI:** Native C++ binaries bind to the fooyin plugin IID, Qt 6 ABI, and FFmpeg SONAMEs. Rebuild or reinstall after fooyin upgrades.
-- **Prebuilt releases:** GitHub Release `.fyplugin` bundles target Ubuntu 24.04 / fooyin `0.16.0` / Qt `6.4` (`x86_64`). Build from source on Arch Linux, Fedora, or Flatpak.
+- **Prebuilt releases:** GitHub Release `.fyplugin` bundles target Ubuntu 24.04 / Qt `6.4` (`x86_64`) using the fooyin `0.16.0` SDK (`org.fooyin.fooyin.plugin/2`) and work on both fooyin `0.16.0` and `0.16.1`. Build from source on Arch Linux, Fedora, or Flatpak.
 - **Build dependencies:** C++20 compiler (`g++` or `clang++`), `CMake >= 3.19`, `Ninja`, `pkg-config`, `Qt 6 >= 6.4` (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`, plus `Qt6Network` for tests), fooyin `0.16.0+` headers/SDK, `FFmpeg >= 5.1` (`libavcodec`, `libavutil`, `libswresample` with DSD and DST decoders), and `Python 3` when `BUILD_TESTING=ON`.
 
 > [!WARNING]
@@ -41,7 +41,7 @@ Scarletbook Super Audio CD (`.iso`) input plugin for [fooyin](https://github.com
 ### Prebuilt `.fyplugin` (Ubuntu 24.04 x64)
 
 > [!IMPORTANT]
-> The release `.fyplugin` targets Ubuntu 24.04 / fooyin `0.16.0` / Qt `6.4` (`x86_64`). It will not load on Arch Linux, Fedora, or Flatpak. Build from source on those systems.
+> The `fooyin0.16.0` SDK `.fyplugin` bundle targets Ubuntu 24.04 / Qt `6.4` (`x86_64`) and works on both fooyin `0.16.0` and `0.16.1` (`org.fooyin.fooyin.plugin/2`). It will not load on Arch Linux, Fedora, or Flatpak. Build from source on those systems.
 
 1. Download `fooyin-sacdiso-<tag>-ubuntu24.04-fooyin0.16.0-qt6.4-x64.fyplugin` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/husubtw/fooyin-sacdiso/releases).
 2. Verify the checksum:

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-13
+
 ### Added
 
 - Standalone CMake SDK build for fooyin `0.16.0+`, `.fyplugin` bundle packaging via `create_fooyin_plugin_bundle` (`FILES README.md`, `LICENSE_FILES LICENSE`), and 8 CTest targets using synthetic SACD ISO fixtures under `tools/`.
@@ -34,4 +36,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Removed stale `docs/PULL_REQUEST.md`.
 
-[Unreleased]: https://github.com/husubtw/fooyin-sacdiso/commits/main
+[Unreleased]: https://github.com/husubtw/fooyin-sacdiso/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/husubtw/fooyin-sacdiso/releases/tag/v0.2.0
