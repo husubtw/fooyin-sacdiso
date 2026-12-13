@@ -12,7 +12,7 @@ Scarletbook Super Audio CD (`.iso`) input plugin for [fooyin](https://github.com
 - Extracts disc and track metadata: album/disc title, artist, performer, composer, songwriter (`LYRICIST`), arranger (`ARRANGER`), comment, year/date, multi-disc numbers, catalogue number (`CATALOGNUMBER`), publisher (`LABEL`), copyright (`COPYRIGHT`), Master TOC genres, per-track `SACD_IGL` genre and ISRC, and `SACD_AREA`.
 - Decodes DSD64 (`2822400 Hz`, 1-bit) and DST-compressed areas through FFmpeg (`libavcodec`, `libavutil`, `libswresample`), selecting the single-resampler `AV_SAMPLE_FMT_DSD` path on `libavutil >= 61.7.100` and falling back to float PCM decode on `FFmpeg >= 5.1`.
 - Outputs 32-bit float PCM at 44.1, 48.0, 88.2, 96.0, 176.4, 192.0, 352.8, or 384.0 kHz (default `176.4 kHz`) with Scarletbook `loudspeaker_config` (`0..6`) channel layouts (mono, stereo, 3.0, quad, 3.1, 5.0, 5.1).
-- Supports timecode-based seeking, manual gain (`-24.0` to `+24.0 dB`) with ReplayGain bypass, LFE adjustment (`-10 / 0 / +10 dB`), rate-limited overload logging (up to 16 warnings per track), and Edited Master playback.
+- Supports timecode-based seeking, manual gain (`-24.0` to `+24.0 dB`) with ReplayGain and offline-scan bypass, LFE adjustment (`-10 / 0 / +10 dB`), rate-limited overload logging (up to 16 warnings per track), and Edited Master playback.
 - Stores tag edits, ReplayGain, ratings, play counts, and cover art (`Front`, `Back`, `Artist`, `Other`) in `foo_input_sacd`-compatible XML metabase files (`v1.2`) without modifying `.iso` images, leaving empty covers to fall back to folder artwork.
 - Exposes settings in **Settings → Plugins → SACD ISO → Configure** or **Settings → Playback → Decoding** (**Super Audio CD (SACD ISO)**, priority `100`).
 
@@ -181,7 +181,7 @@ The plugin uses the `foo_input_sacd` XML metabase schema (`<root><store id="<MD5
   - Portable mode: `<fooyin_dir>/data/sacd_metabase/<MD5>.xml`
 - **Sidecar (`Store tags with ISO` on):** `<iso_dir>/<iso_basename>.xml` (for example, `/music/Album.iso` maps to `/music/Album.xml`). If `<iso>.xml` is absent while `<MD5>.xml` exists, the plugin makes a one-time copy of the profile XML via `QSaveFile` and uses `<iso>.xml` for subsequent reads and writes.
 - **Linked 2CH/MCH tags:** Synchronizes shared tags across stereo and multichannel areas when track counts match, while keeping ReplayGain, `DYNAMIC RANGE` / `ALBUM DYNAMIC RANGE`, and play counts independent per area.
-- **Safety:** The plugin reads lowercase MD5 IDs and `&#13;`/`&#10;` newlines from existing `foo_input_sacd` files, preserves unknown `<albumart>` IDs on write, commits writes through `QSaveFile`, and skips overwriting malformed, unrelated, or multi-store XML files.
+- **Compatibility & safety:** The plugin writes normalized `0.0..1.0` ratings to `fmps_rating` (reading both `fmps_rating` and `rating` fields), accepts lowercase MD5 IDs and `&#13;`/`&#10;` newlines from existing `foo_input_sacd` files, preserves unknown `<albumart>` IDs on write, commits writes through `QSaveFile`, and skips overwriting malformed, unrelated, or multi-store XML files.
 
 ## Known Limitations & Host Notes
 

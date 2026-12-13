@@ -623,7 +623,8 @@ void applyTrackUpdate(MetabaseDoc& doc, const SacdDisc& disc, int trackId, int s
     if(options & AudioReader::Rating) {
         eraseMetaMatching(rec.meta, [](const TagEntry& e) { return isRatingMetaName(e.name); });
         if(track.rating() > 0.0F) {
-            rec.meta.push_back({.name = u"rating"_s, .value = QString::number(track.rating())});
+            const float clamped = std::clamp(track.rating(), 0.0F, 1.0F);
+            rec.meta.push_back({.name = u"fmps_rating"_s, .value = QString::number(clamped)});
         }
     }
 
@@ -749,6 +750,7 @@ bool SacdMetabase::readTrack(Track& track) const
     bool hasGenres{false};
     bool hasComposers{false};
     bool hasPerformers{false};
+    bool hasFmpsRating{false};
     std::map<QString, QStringList> extraMap;
 
     for(const auto& entry : rec.meta) {
@@ -800,9 +802,17 @@ bool SacdMetabase::readTrack(Track& track) const
         else if(lower == "comment"_L1) {
             track.setComment(entry.value);
         }
-        else if(isRatingMetaName(lower)) {
+        else if(lower == "fmps_rating"_L1) {
             if(const auto rating = parseRatingValue(entry.value)) {
                 track.setRating(*rating);
+                hasFmpsRating = true;
+            }
+        }
+        else if(lower == "rating"_L1) {
+            if(!hasFmpsRating) {
+                if(const auto rating = parseRatingValue(entry.value)) {
+                    track.setRating(*rating);
+                }
             }
         }
         else if(isPlaycountMetaName(lower)) {

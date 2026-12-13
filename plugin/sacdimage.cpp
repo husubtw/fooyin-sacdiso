@@ -326,16 +326,9 @@ AreaToc parseAreaToc(const QByteArray& data)
             for(int i = 0; i < trackCount && i < 255; ++i) {
                 const uint8_t* isrc = p + 8 + static_cast<size_t>(i) * 12;
                 if(isrc + 12 <= iglEnd) {
-                    bool any = false;
-                    for(int k = 0; k < 12; ++k) {
-                        if(isrc[k] > 0x20) {
-                            any = true;
-                            break;
-                        }
-                    }
-                    if(any) {
-                        area.tracks[static_cast<size_t>(i)].isrc
-                            = QString::fromLatin1(reinterpret_cast<const char*>(isrc), 12).trimmed();
+                    const QString code = trimmed(isrc, 12);
+                    if(std::any_of(code.cbegin(), code.cend(), [](QChar ch) { return ch.unicode() > 0x20; })) {
+                        area.tracks[static_cast<size_t>(i)].isrc = code;
                     }
                 }
 

@@ -171,11 +171,26 @@ uint32_t clampAddLsn(uint32_t base, uint32_t delta)
     return static_cast<uint32_t>(std::min<uint64_t>(sum, std::numeric_limits<uint32_t>::max()));
 }
 
+bool resolveTrackStartTimecode(QIODevice* device, const SacdDisc& disc, const SacdTrack& info, int trackIndex,
+                               uint32_t startLsn, uint32_t endLsn, bool editedMaster, uint32_t& startTc)
+{
+    if(editedMaster && trackIndex > 0 && info.hasTimes) {
+        startTc = info.startFrame;
+        return true;
+    }
+    return SacdFrameReader::firstTimecode(device, startLsn, endLsn, startTc, disc.sectorFormat);
+}
+
 bool resolveTrackEndTimecode(QIODevice* device, const SacdDisc& disc, const SacdArea& area, int trackIndex,
-                             uint32_t startLsn, uint32_t endLsn, bool includeLastFrame, uint32_t& endTc)
+                             uint32_t startLsn, uint32_t endLsn, uint32_t startTc, bool includeLastFrame,
+                             uint32_t& endTc)
 {
     if(static_cast<size_t>(trackIndex) + 1 < area.tracks.size()) {
         const auto& next = area.tracks[static_cast<size_t>(trackIndex) + 1];
+        if(next.hasTimes && next.startFrame > startTc) {
+            endTc = next.startFrame;
+            return true;
+        }
         return SacdFrameReader::firstTimecode(device, next.startLsn, clampAddLsn(next.startLsn, 16), endTc,
                                               disc.sectorFormat);
     }
@@ -369,17 +384,21 @@ bool SacdReader::readTrack(const AudioSource& source, Track& track)
     // Duration
     const bool editedMaster = sacdEditedMaster();
     const uint32_t startLsn = editedMaster ? info.emasterStartLsn : info.rangeStartLsn;
-    const uint32_t endLsn   = editedMaster ? info.emasterEndLsn : info.rangeEndLsn;
+    const uint32_t rawEnd   = editedMaster ? info.emasterEndLsn : info.rangeEndLsn;
+    uint32_t endLsn         = rawEnd;
+    if(source.device) {
+        const auto deviceSectors = static_cast<uint64_t>(source.device->size() / m_disc.sectorFormat.sectorSize);
+        endLsn                   = static_cast<uint32_t>(std::min<uint64_t>(deviceSectors, rawEnd));
+    }
 
     uint64_t durationMs{info.durationMs()};
     if((!info.hasTimes || editedMaster) && source.device) {
         uint32_t firstTc{0};
-        if(SacdFrameReader::firstTimecode(source.device, startLsn, endLsn, firstTc, m_disc.sectorFormat)) {
-            uint32_t endTc{0};
-            if(resolveTrackEndTimecode(source.device, m_disc, area, trackIndex, startLsn, endLsn, true, endTc)
-               && endTc > firstTc) {
-                durationMs = (static_cast<uint64_t>(endTc - firstTc) * 1000) / SacdFrameRate;
-            }
+        uint32_t endTc{0};
+        if(resolveTrackStartTimecode(source.device, m_disc, info, trackIndex, startLsn, endLsn, editedMaster, firstTc)
+           && resolveTrackEndTimecode(source.device, m_disc, area, trackIndex, startLsn, endLsn, firstTc, true, endTc)
+           && endTc > firstTc) {
+            durationMs = (static_cast<uint64_t>(endTc - firstTc) * 1000) / SacdFrameRate;
         }
     }
     track.setDuration(durationMs);
@@ -561,7 +580,7 @@ void SacdDecoder::destroyResampler()
 }
 
 std::optional<AudioFormat> SacdDecoder::init(const AudioSource& source, const Track& track,
-                                             DecoderOptions /*options*/)
+                                             DecoderOptions options)
 {
     stop();
 
@@ -588,9 +607,11 @@ std::optional<AudioFormat> SacdDecoder::init(const AudioSource& source, const Tr
     m_channels = area.channelCount;
     m_outRate  = sacdPcmRate();
 
-    const bool hasRg    = track.hasTrackGain() || track.hasAlbumGain();
-    const double gainDb = (hasRg && !sacdGainWithRg()) ? 0.0 : sacdGainDb();
-    m_gain              = static_cast<float>(std::pow(10.0, gainDb / 20.0));
+    // Bypass manual playback gain during NoSeeking offline analysis (e.g. ReplayGain/DR/waveform scans).
+    const bool bypassGain = options.testFlag(AudioDecoder::NoSeeking);
+    const bool hasRg      = track.hasTrackGain() || track.hasAlbumGain();
+    const double gainDb   = (bypassGain || (hasRg && !sacdGainWithRg())) ? 0.0 : sacdGainDb();
+    m_gain                = static_cast<float>(std::pow(10.0, gainDb / 20.0));
 
     m_format = AudioFormat{SampleFormat::F32, m_outRate, m_channels};
     applyChannelLayout(m_format, m_channels, area.loudspeakerConfig);
@@ -612,49 +633,23 @@ std::optional<AudioFormat> SacdDecoder::init(const AudioSource& source, const Tr
         return {};
     }
 
-    if(editedMaster) {
-        if(m_trackIndex == 0 || !info.hasTimes) {
-            uint32_t tc{0};
-            if(!SacdFrameReader::firstTimecode(m_device, m_trackStartLsn, m_trackEndLsn, tc, m_disc.sectorFormat)) {
-                return {};
-            }
-            m_startTimecode = tc;
-        }
-        else {
-            m_startTimecode = info.startFrame;
-        }
-
-        m_endTimecode = std::numeric_limits<uint32_t>::max();
-        if(static_cast<size_t>(m_trackIndex) + 1 < area.tracks.size()) {
-            const auto& next = area.tracks[static_cast<size_t>(m_trackIndex) + 1];
-            if(next.hasTimes && next.startFrame > m_startTimecode) {
-                m_endTimecode = next.startFrame;
-            }
-            else {
-                uint32_t nextTc{0};
-                if(resolveTrackEndTimecode(m_device, m_disc, area, m_trackIndex, m_trackStartLsn, m_trackEndLsn, false,
-                                           nextTc)
-                   && nextTc > m_startTimecode) {
-                    m_endTimecode = nextTc;
-                }
-            }
-        }
-    }
-    else if(info.hasTimes) {
-        m_startTimecode     = info.startFrame;
+    if(!editedMaster && info.hasTimes) {
+        m_startTimecode      = info.startFrame;
         const uint64_t end64 = static_cast<uint64_t>(info.startFrame) + static_cast<uint64_t>(info.durationFrames);
-        m_endTimecode       = static_cast<uint32_t>(std::min<uint64_t>(end64, std::numeric_limits<uint32_t>::max()));
+        m_endTimecode        = static_cast<uint32_t>(std::min<uint64_t>(end64, std::numeric_limits<uint32_t>::max()));
     }
     else {
         uint32_t tc{0};
-        if(!SacdFrameReader::firstTimecode(m_device, m_trackStartLsn, m_trackEndLsn, tc, m_disc.sectorFormat)) {
+        if(!resolveTrackStartTimecode(m_device, m_disc, info, m_trackIndex, m_trackStartLsn, m_trackEndLsn,
+                                      editedMaster, tc)) {
             return {};
         }
         m_startTimecode = tc;
         m_endTimecode   = std::numeric_limits<uint32_t>::max();
 
         uint32_t nextTc{0};
-        if(resolveTrackEndTimecode(m_device, m_disc, area, m_trackIndex, m_trackStartLsn, m_trackEndLsn, false, nextTc)
+        if(resolveTrackEndTimecode(m_device, m_disc, area, m_trackIndex, m_trackStartLsn, m_trackEndLsn, tc, false,
+                                   nextTc)
            && nextTc > tc) {
             m_endTimecode = nextTc;
         }

@@ -15,6 +15,7 @@
 #include <QTemporaryDir>
 
 #include <cmath>
+#include <optional>
 
 using namespace Fooyin;
 using namespace Fooyin::SacdIso;
@@ -230,6 +231,7 @@ void testReplayGainWriteOptionsAndExtraTags()
     CHECK(xmlText.contains(u"name=\"replaygain_album_peak\" value=\"1.000000\""_s), "album peak formatted");
     CHECK(!xmlText.contains(u"SACD_AREA"_s), "derived SACD_AREA not persisted");
     CHECK(!xmlText.contains(u"name=\"rating\""_s), "rating not written without WriteFlag::Rating");
+    CHECK(!xmlText.contains(u"name=\"fmps_rating\""_s), "fmps_rating not written without WriteFlag::Rating");
     CHECK(!xmlText.contains(u"name=\"playcount\""_s), "playcount not written without WriteFlag::Playcount");
 
     // Read back and verify RG + extra tags + absence of rating/playcount.
@@ -248,6 +250,14 @@ void testReplayGainWriteOptionsAndExtraTags()
     ratingUpdate.setTitle(u"SHOULD NOT OVERWRITE"_s);
     ratingUpdate.setRating(0.6F);
     CHECK(mb.writeTrack(ratingUpdate, AudioReader::Rating), "writeTrack Rating-only succeeds");
+
+    {
+        QFile rf{mb.xmlFilePath()};
+        CHECK(rf.open(QIODevice::ReadOnly), "open xml after Rating-only");
+        const QString rxml = QString::fromUtf8(rf.readAll());
+        CHECK(rxml.contains(u"name=\"fmps_rating\" value=\"0.6\""_s), "writes normalized rating to fmps_rating");
+        CHECK(!rxml.contains(u"name=\"rating\""_s), "does not write 0..1 float to foobar2000 rating attribute");
+    }
 
     Track read2{dir.filePath(u"rg.iso"_s), 0};
     CHECK(mb.readTrack(read2), "readTrack after Rating-only");
@@ -584,6 +594,120 @@ void testSafetyGuardsAndStatClearing()
     CHECK(statReload.playCount() == 0, "playcount cleared");
 }
 
+void testRatingInterop()
+{
+    QTemporaryDir dir;
+    CHECK(dir.isValid(), "temp dir valid");
+
+    const QString md5     = u"1234567890ABCDEF1234567890ABCDEF"_s;
+    const SacdDisc disc   = makeTwoAreaDisc(4, 4, md5);
+    const QString isoPath = dir.filePath(u"RatingInterop.iso"_s);
+
+    SacdMetabaseOptions opts;
+    opts.metabaseDirOverride = dir.filePath(u"sacd_metabase"_s);
+    opts.linkedTags          = true;
+    const SacdMetabase mb{disc, isoPath, opts};
+
+    // 1. Read compatibility for legacy/external rating scales (0..1, 1..5, 5..10, 10..100),
+    //    fmps_rating, precedence (fmps_rating beats rating in either order), and fallback on invalid fmps_rating.
+    const QString interopXml = uR"(<?xml version="1.0" encoding="utf-8"?>
+<root><store id="1234567890ABCDEF1234567890ABCDEF" type="SACD" version="1.2">
+  <track id="1">
+    <meta name="title" value="Scale 1-5"/>
+    <meta name="rating" value="4"/>
+  </track>
+  <track id="2">
+    <meta name="rating" value="0.8"/>
+  </track>
+  <track id="3">
+    <meta name="rating" value="7"/>
+  </track>
+  <track id="4">
+    <meta name="rating" value="85"/>
+  </track>
+  <track id="5">
+    <meta name="fmps_rating" value="0.9"/>
+    <meta name="rating" value="3"/>
+  </track>
+  <track id="6">
+    <meta name="rating" value="3"/>
+    <meta name="FMPS_RATING" value="0.7"/>
+  </track>
+  <track id="7">
+    <meta name="fmps_rating" value="invalid"/>
+    <meta name="rating" value="4"/>
+  </track>
+  <track id="8">
+    <meta name="title" value="Linked Legacy Rating"/>
+    <meta name="rating" value="5"/>
+  </track>
+</store></root>)"_s;
+
+    CHECK(QDir().mkpath(opts.metabaseDirOverride), "create metabase dir");
+    {
+        QFile f{mb.xmlFilePath()};
+        CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate), "write rating interop xml");
+        f.write(interopXml.toUtf8());
+    }
+
+    auto readRating = [&](int subsong) -> std::optional<float> {
+        Track t{isoPath, subsong};
+        if(!mb.readTrack(t)) {
+            return std::nullopt;
+        }
+        return t.rating();
+    };
+    auto hasRating = [&](int subsong, float expected) {
+        const auto r = readRating(subsong);
+        return r.has_value() && std::abs(*r - expected) < 0.005F;
+    };
+
+    CHECK(hasRating(0, 0.8F), "reads 1..5 rating=4 as 0.8");
+    CHECK(hasRating(1, 0.8F), "reads 0..1 rating=0.8 as 0.8");
+    CHECK(hasRating(2, 0.7F), "reads 5..10 rating=7 as 0.7");
+    CHECK(hasRating(3, 0.85F), "reads 10..100 rating=85 as 0.85");
+    CHECK(hasRating(4, 0.9F), "fmps_rating takes precedence over following rating");
+    CHECK(hasRating(5, 0.7F), "FMPS_RATING takes precedence over preceding rating");
+    CHECK(hasRating(6, 0.8F), "invalid fmps_rating falls back to valid rating");
+
+    // 2. Updating rating on a track that previously stored name="rating" removes stale "rating"
+    //    and writes name="fmps_rating" (preserving half-stars, e.g. 0.7 = 3.5 stars) on both linked tracks.
+    Track upd{isoPath, 0}; // xml id 1, linked to xml id 5
+    upd.setRating(0.7F);
+    CHECK(mb.writeTrack(upd, AudioReader::Rating), "update rating on legacy track 1");
+
+    CHECK(hasRating(0, 0.7F), "track 1 reloads updated half-star rating 0.7");
+    CHECK(hasRating(4, 0.7F), "linked track 5 reloads updated half-star rating 0.7");
+
+    {
+        QFile f{mb.xmlFilePath()};
+        CHECK(f.open(QIODevice::ReadOnly), "read updated xml");
+        const QString xml = QString::fromUtf8(f.readAll());
+        for(const int xmlId : {1, 5}) {
+            const qsizetype pos = xml.indexOf(u"<track id=\"%1\">"_s.arg(xmlId));
+            const qsizetype end = xml.indexOf(u"</track>"_s, pos);
+            CHECK(pos >= 0 && end > pos, "locate updated track block");
+            const QString block = xml.mid(pos, end - pos);
+            CHECK(block.contains(u"name=\"fmps_rating\" value=\"0.7\""_s), "updated track wrote fmps_rating=0.7");
+            CHECK(!block.contains(u"name=\"rating\""_s), "updated track removed stale rating attribute");
+        }
+    }
+
+    // 3. Clearing rating on a track that previously stored legacy name="rating" (track 4 / linked track 8)
+    //    removes stale rating from both tracks without leaving a residual value.
+    Track clr{isoPath, 3}; // xml id 4, linked to xml id 8
+    clr.setRating(0.0F);
+    CHECK(mb.writeTrack(clr, AudioReader::Rating), "clear legacy rating on track 4");
+
+    const auto cleared4 = readRating(3);
+    CHECK(cleared4.has_value() && *cleared4 <= 0.0F, "track 4 legacy rating cleared");
+
+    Track cleared8{isoPath, 7};
+    CHECK(mb.readTrack(cleared8), "read linked track 8 after clearing rating");
+    CHECK(cleared8.title() == "Linked Legacy Rating"_L1, "linked track 8 title preserved after clearing rating");
+    CHECK(cleared8.rating() <= 0.0F, "linked track 8 legacy rating cleared");
+}
+
 void testSacdReaderRoundTrip(const QString& fixtureIsoPath)
 {
     CHECK(!fixtureIsoPath.isEmpty() && QFileInfo::exists(fixtureIsoPath), "fixture ISO exists");
@@ -752,6 +876,7 @@ int main(int argc, char** argv)
     testLinked2ChMchAndBugFixes();
     testStoreTagsWithIsoOneWayCopy();
     testSafetyGuardsAndStatClearing();
+    testRatingInterop();
     if(!fixtureIso.isEmpty()) {
         testSacdReaderRoundTrip(fixtureIso);
     }

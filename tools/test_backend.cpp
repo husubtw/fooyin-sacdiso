@@ -4,6 +4,7 @@
 #include "sacdinput.h"
 #include "sacdisosettings.h"
 
+#include <QBuffer>
 #include <QCoreApplication>
 #include <QDebug>
 #include <QFile>
@@ -12,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <vector>
 
@@ -55,7 +57,7 @@ struct Result
     bool valid{false};
 };
 
-Result decodeAll(QFile& f, const Track& track, int64_t seekMs = -1)
+Result decodeAll(QFile& f, const Track& track, int64_t seekMs = -1, AudioDecoder::DecoderOptions options = {})
 {
     Result r;
     SacdDecoder dec;
@@ -63,7 +65,7 @@ Result decodeAll(QFile& f, const Track& track, int64_t seekMs = -1)
     src.filepath = f.fileName();
     src.device   = &f;
     f.seek(0);
-    auto fmt = dec.init(src, track, {});
+    auto fmt = dec.init(src, track, options);
     if(!fmt) {
         return r;
     }
@@ -99,10 +101,10 @@ Result decodeAll(QFile& f, const Track& track, int64_t seekMs = -1)
     return r;
 }
 
-Result decodeAll(QFile& f, int subsong, int64_t seekMs = -1)
+Result decodeAll(QFile& f, int subsong, int64_t seekMs = -1, AudioDecoder::DecoderOptions options = {})
 {
     Track t(f.fileName(), subsong);
-    return decodeAll(f, t, seekMs);
+    return decodeAll(f, t, seekMs, options);
 }
 
 void resetSettings()
@@ -268,6 +270,31 @@ int main(int argc, char** argv)
         const double gForced = goertzel(forced.pcm, 0, 2, 1000.0, forced.rate, 2000);
         check(gForced > 0.90 && gForced < 1.06, QStringLiteral("GainWithRg applies +6dB got %1").arg(gForced));
 
+        // NoSeeking (offline analysis/ReplayGain/DR scans) unconditionally bypasses manual SacdGainDb,
+        // even when GainWithReplayGain is enabled; normal conversion (ForConversion) still applies it.
+        s.setValue(QLatin1String{SettingSacdGainWithRg}, false);
+        const auto scanNoRg = decodeAll(f, 0, -1, AudioDecoder::NoSeeking);
+        const double gScanNoRg = goertzel(scanNoRg.pcm, 0, 2, 1000.0, scanNoRg.rate, 2000);
+        check(gScanNoRg > 0.44 && gScanNoRg < 0.56,
+              QStringLiteral("NoSeeking bypasses +6dB (GainWithRg=false) got %1").arg(gScanNoRg));
+
+        const auto conv = decodeAll(f, 0, -1, AudioDecoder::ForConversion | AudioDecoder::NoLooping);
+        const double gConv = goertzel(conv.pcm, 0, 2, 1000.0, conv.rate, 2000);
+        check(gConv > 0.90 && gConv < 1.06,
+              QStringLiteral("ForConversion keeps +6dB manual gain got %1").arg(gConv));
+
+        s.setValue(QLatin1String{SettingSacdGainWithRg}, true);
+        const auto scanForcedNoRg = decodeAll(f, 0, -1, AudioDecoder::NoSeeking);
+        const double gScanForcedNoRg = goertzel(scanForcedNoRg.pcm, 0, 2, 1000.0, scanForcedNoRg.rate, 2000);
+        check(gScanForcedNoRg > 0.44 && gScanForcedNoRg < 0.56,
+              QStringLiteral("NoSeeking bypasses +6dB (GainWithRg=true, no RG) got %1").arg(gScanForcedNoRg));
+
+        const auto scanForcedRg
+            = decodeAll(f, rgTrack, -1, AudioDecoder::NoSeeking | AudioDecoder::NoInfiniteLooping);
+        const double gScanForcedRg = goertzel(scanForcedRg.pcm, 0, 2, 1000.0, scanForcedRg.rate, 2000);
+        check(gScanForcedRg > 0.44 && gScanForcedRg < 0.56,
+              QStringLiteral("NoSeeking bypasses +6dB (GainWithRg=true, with RG) got %1").arg(gScanForcedRg));
+
         // Overload logging enabled with +12 dB gain (amplitude ~2.0 > 1.0) must not crash
         s.setValue(QLatin1String{SettingSacdGainDb}, 12.0);
         s.setValue(QLatin1String{SettingSacdLogOverloads}, true);
@@ -397,9 +424,129 @@ int main(int argc, char** argv)
         AudioSource src{fe.fileName(), &fe};
         check(rd.init(src), QStringLiteral("EMaster reader init"));
         Track tEmaster(fe.fileName(), 0);
-        check(rd.readTrack(src, tEmaster), QStringLiteral("EMaster readTrack"));
-        check(tEmaster.duration() >= 600,
-              QStringLiteral("EMaster readTrack duration includes pregap+pause (%1 ms)").arg(tEmaster.duration()));
+        check(rd.readTrack(src, tEmaster), QStringLiteral("EMaster readTrack track 0"));
+        const uint64_t decodedMs0 = (static_cast<uint64_t>(emaster.pcm.size() / 2) * 1000ULL)
+                                  / static_cast<uint64_t>(emaster.rate);
+        check(tEmaster.duration() == 666,
+              QStringLiteral("EMaster track 0 duration == 666 ms (50 frames), got %1 ms").arg(tEmaster.duration()));
+        check(std::abs(static_cast<int64_t>(tEmaster.duration()) - static_cast<int64_t>(decodedMs0)) <= 1,
+              QStringLiteral("EMaster track 0 reader duration (%1 ms) matches decoded duration (%2 ms)")
+                  .arg(tEmaster.duration())
+                  .arg(decodedMs0));
+
+        const auto emaster1 = decodeAll(fe, 1);
+        check(emaster1.valid, QStringLiteral("EMaster track 1 decode valid"));
+        Track tEmaster1(fe.fileName(), 1);
+        check(rd.readTrack(src, tEmaster1), QStringLiteral("EMaster readTrack track 1"));
+        const uint64_t decodedMs1 = (static_cast<uint64_t>(emaster1.pcm.size() / 2) * 1000ULL)
+                                  / static_cast<uint64_t>(emaster1.rate);
+        check(tEmaster1.duration() == 400,
+              QStringLiteral("EMaster track 1 duration == 400 ms (30 frames), got %1 ms").arg(tEmaster1.duration()));
+        check(std::abs(static_cast<int64_t>(tEmaster1.duration()) - static_cast<int64_t>(decodedMs1)) <= 1,
+              QStringLiteral("EMaster track 1 reader duration (%1 ms) matches decoded duration (%2 ms)")
+                  .arg(tEmaster1.duration())
+                  .arg(decodedMs1));
+    }
+
+    // 12. Edited Master shared boundary sector: next.startLsn starts both track 0's last frame (tc=4)
+    //     and track 1's first frame (tc=5). SacdReader::readTrack() must use next.startFrame / info.startFrame
+    //     (matching SacdDecoder::init()) instead of drifting by 1 frame via firstTimecode(next.startLsn).
+    {
+        resetSettings();
+        FySettings s;
+        s.setValue(QLatin1String{SettingSacdEditedMaster}, true);
+
+        auto writeBe16 = [](uint8_t* p, uint16_t v) {
+            p[0] = static_cast<uint8_t>((v >> 8) & 0xFF);
+            p[1] = static_cast<uint8_t>(v & 0xFF);
+        };
+        auto writeBe32 = [](uint8_t* p, uint32_t v) {
+            p[0] = static_cast<uint8_t>((v >> 24) & 0xFF);
+            p[1] = static_cast<uint8_t>((v >> 16) & 0xFF);
+            p[2] = static_cast<uint8_t>((v >> 8) & 0xFF);
+            p[3] = static_cast<uint8_t>(v & 0xFF);
+        };
+
+        constexpr int TotalSectors = 545;
+        QByteArray img(TotalSectors * SacdSectorSize, '\0');
+        auto* base = reinterpret_cast<uint8_t*>(img.data());
+
+        // Master TOC at LSN 510
+        uint8_t* m = base + SacdMasterTocLsn * SacdSectorSize;
+        std::memcpy(m, "SACDMTOC", 8);
+        m[8] = 1;
+        m[9] = 0x14;
+        writeBe32(m + 64, 520);
+        writeBe16(m + 84, 4); // hdr + SACDTTxt + SACDTRL1 + SACDTRL2
+
+        // Area TOC at LSN 520
+        uint8_t* at = base + 520 * SacdSectorSize;
+        std::memcpy(at, "TWOCHTOC", 8);
+        at[8] = 1;
+        at[9] = 0x14;
+        writeBe16(at + 10, 4);
+        at[20] = 4;
+        at[21] = 0; // DST
+        at[32] = 2;
+        at[33] = 0;
+        at[69] = 2; // 2 tracks
+        writeBe32(at + 72, 540);
+        writeBe32(at + 76, 541);
+        std::memcpy(at + 1 * SacdSectorSize, "SACDTTxt", 8);
+
+        // SACDTRL1: Track 0 LSN 540 len 2, Track 1 LSN 541 len 1 (shares sector 541)
+        uint8_t* trl1 = at + 2 * SacdSectorSize;
+        std::memcpy(trl1, "SACDTRL1", 8);
+        writeBe32(trl1 + 8 + 0, 540);
+        writeBe32(trl1 + 8 + 255 * 4 + 0, 2);
+        writeBe32(trl1 + 8 + 4, 541);
+        writeBe32(trl1 + 8 + 255 * 4 + 4, 1);
+
+        // SACDTRL2: Track 0 startFrame=2 dur=3 (tc 2..4), Track 1 startFrame=5 dur=2 (tc 5..6)
+        uint8_t* trl2 = at + 3 * SacdSectorSize;
+        std::memcpy(trl2, "SACDTRL2", 8);
+        trl2[8 + 2]           = 2; // track 0 startFrame = 2 (pregap tc 0..1)
+        trl2[8 + 255 * 4 + 2] = 3; // track 0 durationFrames = 3
+        trl2[8 + 4 + 2]       = 5; // track 1 startFrame = 5
+        trl2[8 + 255 * 4 + 6] = 2; // track 1 durationFrames = 2
+
+        // Sector 540: starts frame tc=0 (pregap)
+        uint8_t* sec540 = base + 540 * SacdSectorSize;
+        sec540[0]       = static_cast<uint8_t>((1 << 5) | (1 << 2) | 1); // 1 pkt, 1 frameInfo, DST
+        sec540[1]       = static_cast<uint8_t>((1 << 7) | (2 << 3));
+        sec540[2]       = 10;
+        sec540[5]       = 0; // tc = 0
+
+        // Sector 541 (shared boundary): starts tc=4 (track 0 tail), tc=5 (track 1 start), tc=6 (track 1 end)
+        uint8_t* sec541 = base + 541 * SacdSectorSize;
+        sec541[0]       = static_cast<uint8_t>((3 << 5) | (3 << 2) | 1); // 3 pkts, 3 frameInfos, DST
+        for(int p = 0; p < 3; ++p) {
+            sec541[1 + p * 2]     = static_cast<uint8_t>((1 << 7) | (2 << 3));
+            sec541[1 + p * 2 + 1] = 10;
+        }
+        // DST frame info = 4 bytes each
+        sec541[7 + 0 * 4 + 2] = 4;
+        sec541[7 + 1 * 4 + 2] = 5;
+        sec541[7 + 2 * 4 + 2] = 6;
+
+        QBuffer buf(&img);
+        check(buf.open(QIODevice::ReadOnly), QStringLiteral("open shared-boundary EMaster QBuffer"));
+
+        SacdReader rd;
+        AudioSource src{QStringLiteral("shared_boundary.iso"), &buf};
+        check(rd.init(src), QStringLiteral("init shared-boundary EMaster reader"));
+
+        Track t0(QStringLiteral("shared_boundary.iso"), 0);
+        check(rd.readTrack(src, t0), QStringLiteral("readTrack shared-boundary track 0"));
+        // Frames 0..4 => 5 frames => 5 * 1000 / 75 = 66 ms (NOT 4 frames = 53 ms)
+        check(t0.duration() == 66,
+              QStringLiteral("EMaster shared-boundary track 0 duration == 66 ms, got %1 ms").arg(t0.duration()));
+
+        Track t1(QStringLiteral("shared_boundary.iso"), 1);
+        check(rd.readTrack(src, t1), QStringLiteral("readTrack shared-boundary track 1"));
+        // Frames 5..6 => 2 frames => 2 * 1000 / 75 = 26 ms (NOT 3 frames = 40 ms)
+        check(t1.duration() == 26,
+              QStringLiteral("EMaster shared-boundary track 1 duration == 26 ms, got %1 ms").arg(t1.duration()));
     }
 
     if(errors == 0) {

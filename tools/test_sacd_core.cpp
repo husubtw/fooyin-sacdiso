@@ -154,9 +154,15 @@ int runUnitTests()
     std::memcpy(igl + 8 + 175 * 12, "JPZZZ2600176", 12);
     igl[3072 + 175 * 4]     = 1;
     igl[3072 + 175 * 4 + 3] = 29; // Blues
-    // Track 1 genre with invalid category=2 -> ignored
+    // Track 1 genre with invalid category=2 -> ignored (ISRC left all-NUL)
     igl[3072 + 1 * 4]     = 2;
     igl[3072 + 1 * 4 + 3] = 5;
+    // Track 2 ISRC: NUL-padded short ISRC (must trim cleanly without embedded NULs)
+    std::memcpy(igl + 8 + 2 * 12, "USABC26\0\0\0\0\0", 12);
+    // Track 3 ISRC: whitespace-padded with NUL and trailing garbage after NUL
+    std::memcpy(igl + 8 + 3 * 12, " USDEF26 \0XY", 12);
+    // Track 4 ISRC: leading NUL followed by printable bytes -> treated as empty
+    std::memcpy(igl + 8 + 4 * 12, "\0USGHI260001", 12);
 
     // Sector 4: SACDTRL1
     uint8_t* trl1 = at + 4 * SacdSectorSize;
@@ -220,7 +226,15 @@ int runUnitTests()
         if(a.tracks.size() == 176) {
             check(a.tracks[0].isrc == QStringLiteral("JPZZZ2600001"), "track 0 ISRC");
             check(a.tracks[0].genre == QStringLiteral("Rock Music"), "track 0 SACD_IGL genre");
+            check(a.tracks[1].isrc.isEmpty(), "track 1 all-NUL ISRC is empty");
             check(a.tracks[1].genre.isEmpty(), "track 1 category=2 genre ignored");
+            check(a.tracks[2].isrc == QStringLiteral("USABC26") && a.tracks[2].isrc.size() == 7
+                      && !a.tracks[2].isrc.contains(QChar::Null),
+                  "track 2 NUL-padded ISRC trims cleanly without embedded NUL bytes");
+            check(a.tracks[3].isrc == QStringLiteral("USDEF26") && a.tracks[3].isrc.size() == 7
+                      && !a.tracks[3].isrc.contains(QChar::Null),
+                  "track 3 space+NUL-padded ISRC stops at NUL and trims whitespace");
+            check(a.tracks[4].isrc.isEmpty(), "track 4 leading-NUL ISRC is empty");
             check(a.tracks[175].isrc == QStringLiteral("JPZZZ2600176"), "track 175 ISRC past byte 2048");
             check(a.tracks[175].genre == QStringLiteral("Blues"), "track 175 SACD_IGL genre");
             check(a.tracks[175].rangeEndLsn >= a.tracks[175].rangeStartLsn,

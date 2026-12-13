@@ -23,6 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Updated `plugin/sacdiso.json.in` metadata to pull `Version` from `${PROJECT_VERSION}` and set maintainer `Author`, `Copyright`, and repository `Url`.
 - Updated `scripts/build-native.sh` to prefer installed `Fooyin >= 0.16.0` CMake packages before falling back to in-tree builds, and updated `scripts/build-flatpak.sh` for KDE SDK runtime matching and conditional `taglib 1.13.1` builds.
 
+### Fixed
+
+- Bypassed manual `SacdGainDb` during `AudioDecoder::NoSeeking` offline scans (ReplayGain, Dynamic Range, waveform, and spectrogram analysis) even when **Apply gain when ReplayGain is present** is enabled, leaving playback and audio conversion unchanged.
+- Stopped `SACD_IGL` ISRC extraction at the first NUL byte so NUL-padded malformed entries contain no embedded NUL characters.
+- Aligned Edited Master track durations in `SacdReader::readTrack()` with `SacdDecoder::init()` by preferring `SACDTRL2` start timecodes on track boundaries instead of falling back to the first timecode in shared boundary sectors.
+- Stored fooyin `0.0..1.0` ratings in XML metabase `fmps_rating` fields instead of `rating` so foobar2000's 1..5 `rating` column stays intact, while reading both `fmps_rating` and `rating` (`fmps_rating` takes precedence) and removing stale `rating` entries on write or clear.
+
 ### Removed
 
 - Removed stale `docs/PULL_REQUEST.md`.
