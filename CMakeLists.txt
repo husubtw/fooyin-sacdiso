@@ -14,13 +14,6 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(SACDISO_BUILD_BUNDLE "Build .fyplugin bundle (overrides target INSTALL_RPATH)" OFF)
 
 find_package(Fooyin REQUIRED)
-if(NOT DEFINED FOOYIN_VERSION OR FOOYIN_VERSION STREQUAL "")
-    if(DEFINED Fooyin_VERSION AND NOT Fooyin_VERSION STREQUAL "")
-        set(FOOYIN_VERSION "${Fooyin_VERSION}")
-    else()
-        set(FOOYIN_VERSION "${PROJECT_VERSION}")
-    endif()
-endif()
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(FFMPEG REQUIRED libavcodec libavutil libswresample)

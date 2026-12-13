@@ -1,0 +1,44 @@
+name: Bug Report
+description: Report a bug or crash in fooyin-sacdiso
+labels: ["bug"]
+body:
+  - type: input
+    id: fooyin-version
+    attributes:
+      label: Fooyin version
+      placeholder: e.g. 0.16.0
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: OS / Distribution
+      placeholder: e.g. Arch Linux, Fedora 45, Ubuntu 24.04, Flatpak
+    validations:
+      required: true
+
+  - type: input
+    id: audio-format
+    attributes:
+      label: SACD ISO details
+      placeholder: e.g. 2048-byte LSN / 2064-byte PSN, DSD64 / DST, Stereo / 5.1, Edited Master
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Clear steps to trigger the issue, including expected vs actual behavior.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / crash output
+      description: Relevant terminal output, backtrace, or XML metabase snippet (if applicable).
+      render: text
+    validations:
+      required: false

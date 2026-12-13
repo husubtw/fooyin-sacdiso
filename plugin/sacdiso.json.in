@@ -1,8 +1,8 @@
 {
     "Name" : "SACD ISO",
-    "Version" : "${FOOYIN_VERSION}",
-    "Author" : "fooyin contributors",
-    "Copyright" : "Copyright © 2026, fooyin contributors",
+    "Version" : "${PROJECT_VERSION}",
+    "Author" : "husubtw, herculepirate",
+    "Copyright" : "Copyright © 2026, husubtw, herculepirate, fooyin contributors",
     "License" : [ "Fooyin is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.",
                   "",
                   "Fooyin is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License for more details.",
@@ -11,5 +11,5 @@
                 ],
     "Category" : "Audio.Input",
     "Description" : "Plays Super Audio CD (SACD) disc images (.iso), including DST compressed and multichannel areas",
-    "Url" : "https://github.com/fooyin/fooyin"
+    "Url" : "https://github.com/husubtw/fooyin-sacdiso"
 }
