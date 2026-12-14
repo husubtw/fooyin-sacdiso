@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Install dependencies
         run: |
@@ -103,7 +103,7 @@ jobs:
           echo "asset=${ASSET}" >> "${GITHUB_OUTPUT}"
 
       - name: Upload bundle artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: fooyin-sacdiso-ubuntu24.04-fooyin${{ env.FOOYIN_SDK_VERSION }}-qt${{ env.FOOYIN_QT_VERSION }}-x64-bundle
           path: |
@@ -120,7 +120,7 @@ jobs:
           body: |
             > [!IMPORTANT]
             > **ABI Compatibility Notice:** The attached `.fyplugin` bundle is built for the **Ubuntu 24.04 / fooyin ${{ env.FOOYIN_SDK_VERSION }} / Qt ${{ env.FOOYIN_QT_VERSION }} (`linux-x64`)** ABI.
-            > Built against the fooyin `0.16.0` SDK (`org.fooyin.fooyin.plugin/2`), this bundle works on both fooyin `0.16.0` and `0.16.1`.
+            > Built against the fooyin `${{ env.FOOYIN_SDK_VERSION }}` SDK (`org.fooyin.fooyin.plugin/2`), this bundle works on fooyin `0.16.x`.
             > On rolling/other distros (Arch Linux, Fedora, Flatpak), build from source against your system's fooyin SDK.
           files: |
             dist/${{ steps.assets.outputs.asset }}

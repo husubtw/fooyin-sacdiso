@@ -1,10 +1,11 @@
 # fooyin-sacdiso
 
 [![CI](https://github.com/husubtw/fooyin-sacdiso/actions/workflows/ci.yml/badge.svg)](https://github.com/husubtw/fooyin-sacdiso/actions/workflows/ci.yml)
-[![Fooyin 0.16.0](https://img.shields.io/badge/Fooyin-0.16.0-blue.svg)](https://github.com/fooyin/fooyin)
+[![Release](https://img.shields.io/github/v/release/husubtw/fooyin-sacdiso)](https://github.com/husubtw/fooyin-sacdiso/releases/latest)
+[![Fooyin 0.16.x](https://img.shields.io/badge/Fooyin-0.16.x-blue.svg)](https://github.com/fooyin/fooyin)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
 
-Scarletbook Super Audio CD (`.iso`) input plugin for [fooyin](https://github.com/fooyin/fooyin) `0.16.0+` with DSD64/DST decoding and a `foo_input_sacd`-compatible external XML metabase. fooyin's built-in FFmpeg input handles standalone `.dsf` and `.dff` files; this plugin handles `.iso` disc images.
+Scarletbook Super Audio CD (`.iso`) input plugin for [fooyin](https://github.com/fooyin/fooyin) `0.16.x` with DSD64/DST decoding and a `foo_input_sacd`-compatible external XML metabase. fooyin's built-in FFmpeg input handles standalone `.dsf` and `.dff` files; this plugin handles `.iso` disc images.
 
 ## Features
 
@@ -18,10 +19,10 @@ Scarletbook Super Audio CD (`.iso`) input plugin for [fooyin](https://github.com
 
 ## Compatibility & Requirements
 
-- **Tested platforms:** Linux with fooyin `0.16.0+` (Arch Linux, Fedora 45, Ubuntu 24.04 SDK).
-- **Plugin ABI:** Native C++ binaries bind to the fooyin plugin IID, Qt 6 ABI, and FFmpeg SONAMEs. Rebuild or reinstall after fooyin upgrades.
-- **Prebuilt releases:** GitHub Release `.fyplugin` bundles target Ubuntu 24.04 / Qt `6.4` (`x86_64`) using the fooyin `0.16.0` SDK (`org.fooyin.fooyin.plugin/2`) and work on both fooyin `0.16.0` and `0.16.1`. Build from source on Arch Linux, Fedora, or Flatpak.
-- **Build dependencies:** C++20 compiler (`g++` or `clang++`), `CMake >= 3.19`, `Ninja`, `pkg-config`, `Qt 6 >= 6.4` (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`, plus `Qt6Network` for tests), fooyin `0.16.0+` headers/SDK, `FFmpeg >= 5.1` (`libavcodec`, `libavutil`, `libswresample` with DSD and DST decoders), and `Python 3` when `BUILD_TESTING=ON`.
+- **Tested platforms:** Linux with fooyin `0.16.x` (Arch Linux, Fedora 45, Ubuntu 24.04 SDK).
+- **Plugin ABI:** Native C++ binaries bind to the fooyin plugin IID (`org.fooyin.fooyin.plugin/2`), Qt 6 ABI, and FFmpeg SONAMEs. Rebuild or reinstall after fooyin upgrades.
+- **Prebuilt releases:** GitHub Release `.fyplugin` bundles target Ubuntu 24.04 / Qt `6.4` (`x86_64`) using the fooyin `0.16.0` SDK (`org.fooyin.fooyin.plugin/2`) and work on fooyin `0.16.x`. Build from source on Arch Linux, Fedora, or Flatpak.
+- **Build dependencies:** C++20 compiler (`g++` or `clang++`), `CMake >= 3.19`, `Ninja`, `pkg-config`, `Qt 6 >= 6.4` (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`, plus `Qt6Network` for tests), fooyin `0.16.x` headers/SDK, `FFmpeg >= 5.1` (`libavcodec`, `libavutil`, `libswresample` with DSD and DST decoders), and `Python 3` when `BUILD_TESTING=ON`.
 
 > [!WARNING]
 > **Fedora `ffmpeg-free` caveat:** Fedora's default `libavcodec-free` omits the DST decoder, so DST-compressed SACD areas fail to decode (and `sacd_backend_full` fails). Install RPM Fusion's `ffmpeg` (and `ffmpeg-devel` to build from source), which shares the same SONAME as `ffmpeg-free`.
@@ -41,9 +42,9 @@ Scarletbook Super Audio CD (`.iso`) input plugin for [fooyin](https://github.com
 ### Prebuilt `.fyplugin` (Ubuntu 24.04 x64)
 
 > [!IMPORTANT]
-> The `fooyin0.16.0` SDK `.fyplugin` bundle targets Ubuntu 24.04 / Qt `6.4` (`x86_64`) and works on both fooyin `0.16.0` and `0.16.1` (`org.fooyin.fooyin.plugin/2`). It will not load on Arch Linux, Fedora, or Flatpak. Build from source on those systems.
+> The `fooyin0.16.0` SDK `.fyplugin` bundle targets Ubuntu 24.04 / Qt `6.4` (`x86_64`) and works on fooyin `0.16.x` (`org.fooyin.fooyin.plugin/2`). It will not load on Arch Linux, Fedora, or Flatpak. Build from source on those systems.
 
-1. Download `fooyin-sacdiso-<tag>-ubuntu24.04-fooyin0.16.0-qt6.4-x64.fyplugin` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/husubtw/fooyin-sacdiso/releases).
+1. Download `fooyin-sacdiso-<tag>-ubuntu24.04-fooyin0.16.0-qt6.4-x64.fyplugin` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/husubtw/fooyin-sacdiso/releases/latest).
 2. Verify the checksum:
 
    ```sh
@@ -79,7 +80,7 @@ install -Dm755 build/plugin/fyplugin_sacdiso.so ~/.local/lib/fooyin/plugins/fypl
 
 ### Ubuntu 24.04 (fooyin SDK)
 
-Download and extract the fooyin `0.16.0` Linux x64 SDK tarball, install build dependencies, and pass `-DCMAKE_PREFIX_PATH` (this assumes the fooyin `.deb` runtime libraries are present; see [.github/workflows/ci.yml](.github/workflows/ci.yml) for the full headless package list):
+Download and extract the fooyin `0.16.0` Linux x64 SDK tarball; builds against the `0.16.0` SDK (`org.fooyin.fooyin.plugin/2`) target fooyin `0.16.x`. Install build dependencies and pass `-DCMAKE_PREFIX_PATH` (this assumes the fooyin `.deb` runtime libraries are present; see [.github/workflows/ci.yml](.github/workflows/ci.yml) for the full headless package list):
 
 ```sh
 sudo apt-get update
@@ -189,9 +190,9 @@ The plugin uses the `foo_input_sacd` XML metabase schema (`<root><store id="<MD5
 - **`.iso` scope:** The plugin registers `.iso`; fooyin's built-in FFmpeg input handles standalone `.dsf` and `.dff` files.
 - **PCM output:** fooyin's audio engine outputs PCM, so the plugin converts DSD to 32-bit float PCM with no native DSD or DoP passthrough.
 - **FFmpeg DST decoder requirement:** Systems shipping `ffmpeg-free` (such as Fedora without RPM Fusion) omit the DST decoder and fail on DST-compressed SACD areas.
-- **fooyin `0.16.0` `.iso` writability check:** The plugin writes tags and covers to external XML files without touching `.iso` images, yet fooyin `0.16.0`'s `AudioLoader::writeTrackMetadata` and `AudioLoader::writeTrackCover` open the `.iso` in `QIODevice::ReadWrite` mode before calling the plugin. Make read-only `.iso` files writable (`chmod 644`) before editing tags or covers; reading existing XML files works on read-only images.
-- **fooyin `0.16.0` multi-subsong rescan:** Remove and re-add the folder (or reload the library) after changing **Preferable area** or **Edited Master playback** on a scanned `.iso`. fooyin `0.16.0`'s `Track::uniqueFilepath()` omits the subsong index for non-CUE/non-chapter multi-subsong files, so in-place rescans miss those changes.
-- **fooyin `0.16.0` editing during playback:** fooyin keys deferred metadata writes for a playing file by file path instead of subsong, so editing multiple tracks in the playing `.iso` discards earlier edits and flushes the last one after playback stops. Pause or stop playback before bulk-editing tags on a playing `.iso`.
+- **fooyin `0.16.x` `.iso` writability check:** The plugin writes tags and covers to external XML files without touching `.iso` images, yet fooyin `0.16.x`'s `AudioLoader::writeTrackMetadata` and `AudioLoader::writeTrackCover` open the `.iso` in `QIODevice::ReadWrite` mode before calling the plugin. Make read-only `.iso` files writable (`chmod 644`) before editing tags or covers; reading existing XML files works on read-only images.
+- **fooyin `0.16.x` multi-subsong rescan:** Remove and re-add the folder (or reload the library) after changing **Preferable area** or **Edited Master playback** on a scanned `.iso`. fooyin `0.16.x`'s `Track::uniqueFilepath()` omits the subsong index for non-CUE/non-chapter multi-subsong files, so in-place rescans miss those changes.
+- **fooyin `0.16.x` editing during playback:** fooyin keys deferred metadata writes for a playing file by file path instead of subsong, so editing multiple tracks in the playing `.iso` discards earlier edits and flushes the last one after playback stops. Pause or stop playback before bulk-editing tags on a playing `.iso`.
 
 ## Development & Testing
 
