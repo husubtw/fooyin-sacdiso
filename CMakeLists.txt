@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.19)
 
 project(
     fooyin-sacdiso
-    VERSION 0.2.0
+    VERSION 0.3.0
     DESCRIPTION "Super Audio CD (SACD) ISO input plugin for fooyin"
     LANGUAGES CXX
 )

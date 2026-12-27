@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-27
+
 ### Added
 
 - Multi-language Scarletbook text parsing across Master TOC `SACDText` sectors `1..8` and multiple Area TOC `SACDTTxt` blocks with per-channel character-set decoding, per-field fallback across channels, and a **Text language** setting (`Default (Disc channel 1)`, `System locale`, or ISO 639-1 language code).
@@ -21,6 +23,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Upgraded `SacdDecoder` to the fooyin `0.16` `AudioDecoder` API (`readAudio()`, `takeWarnings()`, and cooperative cancellation via `abortToken()`).
 - Synchronized XML metabase file operations per path, cached parsed XML per `SacdReader` instance, and deduplicated subsong resolution via `resolveSacdSubsong()`.
 - Wired Scarletbook `area.copyright` as a fallback for `COPYRIGHT` and appended track `extraMessage` to track comments.
+
+### Fixed
+
+- Eliminated XML metabase sidecar migration and concurrent read-modify-write races by serializing file operations per normalized path.
+- Emitted empty XML tombstones when clearing `comment` sourced from `extraMessage` or `COPYRIGHT` sourced from `area.copyright` so deleted TOC values stay cleared on reload.
+- Extracted the full language subtag before `_` in `resolvedSacdTextLanguage()` so 3-letter ISO 639-2 system locales fall back to disc default instead of truncating to 2 characters.
 
 ## [0.2.0] - 2026-12-13
 
@@ -51,5 +59,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Removed stale `docs/PULL_REQUEST.md`.
 
-[Unreleased]: https://github.com/husubtw/fooyin-sacdiso/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/husubtw/fooyin-sacdiso/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/husubtw/fooyin-sacdiso/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/husubtw/fooyin-sacdiso/releases/tag/v0.2.0
