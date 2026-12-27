@@ -34,20 +34,24 @@ enum class AreaSelection : int
     MultichannelOnly,
 };
 
-constexpr auto SettingAreaSelection    = "SacdIso/AreaSelection";
-constexpr auto SettingSacdPcmRate      = "SacdIso/SacdPcmRate";
-constexpr auto SettingSacdGainDb       = "SacdIso/SacdGainDb";
-constexpr auto SettingSacdGainWithRg   = "SacdIso/GainWithReplayGain";
-constexpr auto SettingSacdLfeDb        = "SacdIso/LfeDb";
-constexpr auto SettingSacdLogOverloads = "SacdIso/LogOverloads";
-constexpr auto SettingSacdEditedMaster = "SacdIso/EditedMaster";
-constexpr auto SettingEditableTags     = "SacdIso/EditableTags";
-constexpr auto SettingStoreTagsWithIso = "SacdIso/StoreTagsWithIso";
-constexpr auto SettingLinkedTags       = "SacdIso/LinkedTags";
+constexpr auto SettingAreaSelection     = "SacdIso/AreaSelection";
+constexpr auto SettingSacdPcmRate       = "SacdIso/SacdPcmRate";
+constexpr auto SettingSacdUltrasonicLpf = "SacdIso/UltrasonicLpfHz";
+constexpr auto SettingSacdFloat64       = "SacdIso/OutputFloat64";
+constexpr auto SettingSacdGainDb        = "SacdIso/SacdGainDb";
+constexpr auto SettingSacdGainWithRg    = "SacdIso/GainWithReplayGain";
+constexpr auto SettingSacdLfeDb         = "SacdIso/LfeDb";
+constexpr auto SettingSacdLogOverloads  = "SacdIso/LogOverloads";
+constexpr auto SettingSacdEditedMaster  = "SacdIso/EditedMaster";
+constexpr auto SettingEditableTags      = "SacdIso/EditableTags";
+constexpr auto SettingStoreTagsWithIso  = "SacdIso/StoreTagsWithIso";
+constexpr auto SettingLinkedTags        = "SacdIso/LinkedTags";
 
 constexpr int DefaultSacdPcmRate = 176400;
 constexpr std::array<int, 8> SupportedSacdPcmRates
     = {44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000};
+constexpr int DefaultSacdUltrasonicLpf = 0;
+constexpr std::array<int, 4> SupportedSacdUltrasonicLpfs = {0, 30000, 40000, 50000};
 
 inline AreaSelection areaSelection()
 {
@@ -65,6 +69,25 @@ inline int sacdPcmRate()
         return rate;
     }
     return DefaultSacdPcmRate;
+}
+
+//! Ultrasonic low-pass filter cutoff in Hz: 0 (Off), 30000, 40000, or 50000.
+inline int sacdUltrasonicLpfHz()
+{
+    const FySettings settings;
+    const int hz = settings.value(QLatin1String{SettingSacdUltrasonicLpf}, DefaultSacdUltrasonicLpf).toInt();
+    if(std::find(SupportedSacdUltrasonicLpfs.begin(), SupportedSacdUltrasonicLpfs.end(), hz)
+       != SupportedSacdUltrasonicLpfs.end()) {
+        return hz;
+    }
+    return DefaultSacdUltrasonicLpf;
+}
+
+//! Whether to output 64-bit float PCM (SampleFormat::F64) instead of 32-bit float (SampleFormat::F32).
+inline bool sacdOutputFloat64()
+{
+    const FySettings settings;
+    return settings.value(QLatin1String{SettingSacdFloat64}, false).toBool();
 }
 
 //! Gain (dB) applied to SACD PCM output (-24.0 .. +24.0 dB).

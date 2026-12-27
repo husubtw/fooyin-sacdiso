@@ -39,10 +39,13 @@ public:
     void accept() override;
 
 private:
+    void restoreDefaults();
     void updateTaggingControls();
 
     FySettings m_settings;
     QComboBox* m_rate;
+    QComboBox* m_outputFormat;
+    QComboBox* m_lpf;
     QDoubleSpinBox* m_gain;
     QCheckBox* m_gainWithRg;
     QComboBox* m_lfe;

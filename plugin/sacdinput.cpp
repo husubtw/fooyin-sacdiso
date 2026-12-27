@@ -62,6 +62,54 @@ namespace Fooyin::SacdIso {
 namespace {
 constexpr int MaxOverloadLogEvents = 16;
 constexpr uint8_t DsdSilenceByte   = 0x69;
+constexpr double BaseSwrCutoff     = 0.97;
+
+template <typename T>
+void processPcmBlock(uint8_t* data, size_t frames, size_t channels, int lfeChannel, double lfeGain, double gain,
+                     bool detectOverload, double& peakOut, int& peakChOut, size_t& peakFrameOut)
+{
+    constexpr size_t SampleBytes = sizeof(T);
+    const size_t frameBytes      = channels * SampleBytes;
+    const size_t totalBytes      = frames * frameBytes;
+
+    if(lfeChannel >= 0 && lfeGain != 1.0) {
+        const auto lfeOff = static_cast<size_t>(lfeChannel) * SampleBytes;
+        const auto lfeMul = static_cast<T>(lfeGain);
+        for(size_t f = 0; f < frames; ++f) {
+            uint8_t* p = data + f * frameBytes + lfeOff;
+            T v{};
+            std::memcpy(&v, p, SampleBytes);
+            v *= lfeMul;
+            std::memcpy(p, &v, SampleBytes);
+        }
+    }
+
+    if(gain != 1.0) {
+        const auto gainMul = static_cast<T>(gain);
+        for(size_t off = 0; off < totalBytes; off += SampleBytes) {
+            uint8_t* p = data + off;
+            T v{};
+            std::memcpy(&v, p, SampleBytes);
+            v *= gainMul;
+            std::memcpy(p, &v, SampleBytes);
+        }
+    }
+
+    if(detectOverload) {
+        for(size_t f = 0; f < frames; ++f) {
+            for(size_t c = 0; c < channels; ++c) {
+                T v{};
+                std::memcpy(&v, data + f * frameBytes + c * SampleBytes, SampleBytes);
+                const double a = std::abs(static_cast<double>(v));
+                if(a > peakOut) {
+                    peakOut      = a;
+                    peakChOut    = static_cast<int>(c);
+                    peakFrameOut = f;
+                }
+            }
+        }
+    }
+}
 
 void applyChannelLayout(AudioFormat& format, int channels, int loudspeakerConfig)
 {
@@ -532,7 +580,13 @@ bool SacdDecoder::createResampler()
 {
     destroyResampler();
 
-    if(!m_useRawDsdSwr && m_outRate == SacdPcmRate) {
+    double cutoff = BaseSwrCutoff;
+    if(m_lpfHz > 0) {
+        const double nyquist = static_cast<double>(std::min(SacdPcmRate, m_outRate)) / 2.0;
+        cutoff               = std::min(BaseSwrCutoff, static_cast<double>(m_lpfHz) / nyquist);
+    }
+
+    if(!m_useRawDsdSwr && m_outRate == SacdPcmRate && cutoff >= BaseSwrCutoff && !m_outputFloat64) {
         return true;
     }
 
@@ -544,10 +598,10 @@ bool SacdDecoder::createResampler()
 #else
     const AVSampleFormat inFmt = AV_SAMPLE_FMT_FLT;
 #endif
+    const AVSampleFormat outFmt = m_outputFloat64 ? AV_SAMPLE_FMT_DBL : AV_SAMPLE_FMT_FLT;
 
     SwrContext* swr{nullptr};
-    const int ret
-        = swr_alloc_set_opts2(&swr, &layout, AV_SAMPLE_FMT_FLT, m_outRate, &layout, inFmt, SacdPcmRate, 0, nullptr);
+    const int ret = swr_alloc_set_opts2(&swr, &layout, outFmt, m_outRate, &layout, inFmt, SacdPcmRate, 0, nullptr);
     av_channel_layout_uninit(&layout);
 
     if(ret < 0 || !swr) {
@@ -556,7 +610,15 @@ bool SacdDecoder::createResampler()
 
     av_opt_set_int(swr, "filter_size", 64, 0);
     av_opt_set_int(swr, "phase_shift", 10, 0);
-    av_opt_set_double(swr, "cutoff", 0.97, 0);
+    av_opt_set_double(swr, "cutoff", cutoff, 0);
+
+    // Force the windowed-sinc filter to run at 1:1 352.8 kHz when ultrasonic LPF is enabled.
+    if(m_outRate == SacdPcmRate && cutoff < BaseSwrCutoff) {
+        if(av_opt_set(swr, "swr_flags", "res", 0) < 0) {
+            swr_free(&swr);
+            return false;
+        }
+    }
 
     if(swr_init(swr) < 0) {
         swr_free(&swr);
@@ -601,23 +663,25 @@ std::optional<AudioFormat> SacdDecoder::init(const AudioSource& source, const Tr
     const auto& info        = area.tracks[static_cast<size_t>(m_trackIndex)];
     const bool editedMaster = sacdEditedMaster();
 
-    m_channels = area.channelCount;
-    m_outRate  = sacdPcmRate();
+    m_channels      = area.channelCount;
+    m_outRate       = sacdPcmRate();
+    m_lpfHz         = sacdUltrasonicLpfHz();
+    m_outputFloat64 = sacdOutputFloat64();
 
     // Bypass manual playback gain during NoSeeking offline analysis (e.g. ReplayGain/DR/waveform scans).
     const bool bypassGain = options.testFlag(AudioDecoder::NoSeeking);
     const bool hasRg      = track.hasTrackGain() || track.hasAlbumGain();
     const double gainDb   = (bypassGain || (hasRg && !sacdGainWithRg())) ? 0.0 : sacdGainDb();
-    m_gain                = static_cast<float>(std::pow(10.0, gainDb / 20.0));
+    m_gain                = std::pow(10.0, gainDb / 20.0);
 
-    m_format = AudioFormat{SampleFormat::F32, m_outRate, m_channels};
+    m_format = AudioFormat{m_outputFloat64 ? SampleFormat::F64 : SampleFormat::F32, m_outRate, m_channels};
     applyChannelLayout(m_format, m_channels, area.loudspeakerConfig);
     if(!m_format.isValid()) {
         return {};
     }
 
     m_lfeChannel   = findLfeChannel(m_format);
-    m_lfeGain      = (m_lfeChannel >= 0) ? static_cast<float>(std::pow(10.0, sacdLfeDb() / 20.0)) : 1.0F;
+    m_lfeGain      = (m_lfeChannel >= 0) ? std::pow(10.0, sacdLfeDb() / 20.0) : 1.0;
     m_logOverloads = sacdLogOverloads();
     m_overloadLogs = 0;
 
@@ -930,7 +994,9 @@ bool SacdDecoder::produce()
         return false;
     }
 
-    auto appendSamples = [this](const float* data, size_t frameCount) -> bool {
+    const size_t frameBytes = static_cast<size_t>(m_channels) * static_cast<size_t>(m_format.bytesPerSample());
+
+    auto appendSamples = [this, frameBytes](const uint8_t* data, size_t frameCount) -> bool {
         size_t firstFrame = 0;
         if(m_skipOutFrames > 0) {
             const auto skip = std::min<uint64_t>(m_skipOutFrames, static_cast<uint64_t>(frameCount));
@@ -942,51 +1008,32 @@ bool SacdDecoder::produce()
             return false;
         }
 
-        const auto uCh         = static_cast<size_t>(m_channels);
-        const size_t firstElem = firstFrame * uCh;
-        const size_t totalElem = frameCount * uCh;
-        const size_t oldSize   = m_pending.size();
-        m_pending.insert(m_pending.end(), data + firstElem, data + totalElem);
-
+        const size_t oldBytes    = m_pending.size();
         const size_t addedFrames = frameCount - firstFrame;
+        m_pending.insert(m_pending.end(), data + firstFrame * frameBytes, data + frameCount * frameBytes);
 
-        if(m_lfeChannel >= 0 && m_lfeGain != 1.0F) {
-            const auto lfe = static_cast<size_t>(m_lfeChannel);
-            for(size_t f = 0; f < addedFrames; ++f) {
-                m_pending[oldSize + f * uCh + lfe] *= m_lfeGain;
-            }
+        const bool detectOverload = m_logOverloads && m_overloadLogs < MaxOverloadLogEvents;
+        double peak               = 1.0;
+        int peakCh                = -1;
+        size_t peakF              = 0;
+
+        if(m_outputFloat64) {
+            processPcmBlock<double>(m_pending.data() + oldBytes, addedFrames, static_cast<size_t>(m_channels),
+                                    m_lfeChannel, m_lfeGain, m_gain, detectOverload, peak, peakCh, peakF);
+        }
+        else {
+            processPcmBlock<float>(m_pending.data() + oldBytes, addedFrames, static_cast<size_t>(m_channels),
+                                   m_lfeChannel, m_lfeGain, m_gain, detectOverload, peak, peakCh, peakF);
         }
 
-        if(m_gain != 1.0F) {
-            for(size_t i = oldSize; i < m_pending.size(); ++i) {
-                m_pending[i] *= m_gain;
-            }
-        }
-
-        if(m_logOverloads && m_overloadLogs < MaxOverloadLogEvents) {
-            float peak   = 1.0F;
-            int peakCh   = -1;
-            size_t peakF = 0;
-            for(size_t f = 0; f < addedFrames; ++f) {
-                for(size_t c = 0; c < uCh; ++c) {
-                    const float a = std::abs(m_pending[oldSize + f * uCh + c]);
-                    if(a > peak) {
-                        peak   = a;
-                        peakCh = static_cast<int>(c);
-                        peakF  = f;
-                    }
-                }
-            }
-            if(peakCh >= 0) {
-                ++m_overloadLogs;
-                const uint64_t frameOffset
-                    = m_deliveredFrames + ((oldSize - m_pendingPos) / uCh) + peakF;
-                const uint64_t posMs = m_baseMs + (frameOffset * 1000ULL) / static_cast<uint64_t>(m_outRate);
-                const QString warning
-                    = u"SACD PCM overload at %1 ms (ch %2, peak %3)"_s.arg(posMs).arg(peakCh).arg(peak, 0, 'f', 3);
-                qCWarning(SACD_DEC).noquote() << warning;
-                m_warnings.push_back(warning);
-            }
+        if(peakCh >= 0) {
+            ++m_overloadLogs;
+            const uint64_t frameOffset = m_deliveredFrames + ((oldBytes - m_pendingPos) / frameBytes) + peakF;
+            const uint64_t posMs       = m_baseMs + (frameOffset * 1000ULL) / static_cast<uint64_t>(m_outRate);
+            const QString warning
+                = u"SACD PCM overload at %1 ms (ch %2, peak %3)"_s.arg(posMs).arg(peakCh).arg(peak, 0, 'f', 3);
+            qCWarning(SACD_DEC).noquote() << warning;
+            m_warnings.push_back(warning);
         }
 
         return true;
@@ -1000,7 +1047,7 @@ bool SacdDecoder::produce()
         }
     };
 
-    auto flushResampler = [this, &appendSamples]() {
+    auto flushResampler = [this, frameBytes, &appendSamples]() {
         if(!m_swr || m_flushedResampler) {
             return;
         }
@@ -1014,9 +1061,9 @@ bool SacdDecoder::produce()
         }
 
         const int capacity = est + 4096;
-        m_converted.resize(static_cast<size_t>(capacity) * static_cast<size_t>(m_channels));
-        auto* outPtr = reinterpret_cast<uint8_t*>(m_converted.data());
-        const int n  = swr_convert(m_swr, &outPtr, capacity, nullptr, 0);
+        m_converted.resize(static_cast<size_t>(capacity) * frameBytes);
+        uint8_t* outPtr = m_converted.data();
+        const int n     = swr_convert(m_swr, &outPtr, capacity, nullptr, 0);
         if(n < 0) {
             m_error = u"SACD resampler failed during flush (swr_convert: %1)"_s.arg(n);
             qCWarning(SACD_DEC).noquote() << m_error;
@@ -1060,11 +1107,11 @@ bool SacdDecoder::produce()
         ++m_framesRead;
         m_bytesRead += static_cast<uint64_t>(frame.data.size());
 
-        const float* outData = nullptr;
-        int outFrames        = 0;
+        const uint8_t* outData = nullptr;
+        int outFrames          = 0;
 
-        const auto convertWithSwr = [this](const uint8_t* inPtr, int inSamples, const float*& dstData,
-                                           int& dstFrames) -> bool {
+        const auto convertWithSwr = [this, frameBytes](const uint8_t* inPtr, int inSamples, const uint8_t*& dstData,
+                                                       int& dstFrames) -> bool {
             const int est = swr_get_out_samples(m_swr, inSamples);
             if(est < 0) {
                 m_error = u"SACD resampler failed (swr_get_out_samples: %1)"_s.arg(est);
@@ -1074,9 +1121,9 @@ bool SacdDecoder::produce()
             }
 
             const int capacity = est + 64;
-            m_converted.resize(static_cast<size_t>(capacity) * static_cast<size_t>(m_channels));
-            auto* outPtr = reinterpret_cast<uint8_t*>(m_converted.data());
-            const int n  = swr_convert(m_swr, &outPtr, capacity, &inPtr, inSamples);
+            m_converted.resize(static_cast<size_t>(capacity) * frameBytes);
+            uint8_t* outPtr = m_converted.data();
+            const int n     = swr_convert(m_swr, &outPtr, capacity, &inPtr, inSamples);
             if(n < 0) {
                 m_error = u"SACD resampler failed (swr_convert: %1)"_s.arg(n);
                 qCWarning(SACD_DEC).noquote() << m_error;
@@ -1114,11 +1161,10 @@ bool SacdDecoder::produce()
                 m_native.assign(static_cast<size_t>(SacdSamplesPerFrame) * static_cast<size_t>(m_channels), 0.0F);
             }
 
-            outData   = m_native.data();
+            outData   = reinterpret_cast<const uint8_t*>(m_native.data());
             outFrames = static_cast<int>(m_native.size() / static_cast<size_t>(m_channels));
 
-            if(m_swr
-               && !convertWithSwr(reinterpret_cast<const uint8_t*>(m_native.data()), outFrames, outData, outFrames)) {
+            if(m_swr && !convertWithSwr(outData, outFrames, outData, outFrames)) {
                 return false;
             }
         }
@@ -1147,10 +1193,10 @@ AudioDecoder::ReadResult SacdDecoder::readAudio(size_t bytes)
         return ReadResult::endOfStream();
     }
 
-    const auto channels       = static_cast<size_t>(m_channels);
-    const size_t wantedFrames = std::max<size_t>(1, bytes / (channels * sizeof(float)));
+    const size_t frameBytes   = static_cast<size_t>(m_channels) * static_cast<size_t>(m_format.bytesPerSample());
+    const size_t wantedFrames = std::max<size_t>(1, bytes / frameBytes);
 
-    auto availableFrames = [&]() { return (m_pending.size() - m_pendingPos) / channels; };
+    auto availableFrames = [&]() { return (m_pending.size() - m_pendingPos) / frameBytes; };
 
     while(availableFrames() < wantedFrames && !m_eof && m_error.isEmpty()) {
         if(abortToken().stop_requested()) {
@@ -1174,19 +1220,20 @@ AudioDecoder::ReadResult SacdDecoder::readAudio(size_t bytes)
     }
 
     const uint64_t startMs = m_baseMs + (m_deliveredFrames * 1000) / static_cast<uint64_t>(m_outRate);
+    const size_t copyBytes = frames * frameBytes;
 
     AudioBuffer buffer{m_format, startMs};
-    buffer.resize(frames * channels * sizeof(float));
-    std::memcpy(buffer.data(), m_pending.data() + m_pendingPos, frames * channels * sizeof(float));
+    buffer.resize(copyBytes);
+    std::memcpy(buffer.data(), m_pending.data() + m_pendingPos, copyBytes);
 
-    m_pendingPos += frames * channels;
+    m_pendingPos += copyBytes;
     m_deliveredFrames += frames;
 
     if(m_pendingPos >= m_pending.size()) {
         m_pending.clear();
         m_pendingPos = 0;
     }
-    else if(m_pendingPos > (1U << 16) && m_pendingPos * 2 > m_pending.size()) {
+    else if(m_pendingPos > (1U << 18) && m_pendingPos * 2 > m_pending.size()) {
         m_pending.erase(m_pending.begin(), m_pending.begin() + static_cast<std::ptrdiff_t>(m_pendingPos));
         m_pendingPos = 0;
     }

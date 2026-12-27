@@ -21,7 +21,8 @@ using namespace Fooyin;
 using namespace Fooyin::SacdIso;
 
 namespace {
-double goertzel(const std::vector<float>& x, int ch, int channels, double freq, double rate, size_t skip)
+template <typename T>
+double goertzel(const std::vector<T>& x, int ch, int channels, double freq, double rate, size_t skip)
 {
     const auto uCh = static_cast<size_t>(ch);
     const auto uC  = static_cast<size_t>(channels);
@@ -32,7 +33,7 @@ double goertzel(const std::vector<float>& x, int ch, int channels, double freq, 
     const size_t n = x.size() / uC;
     size_t cnt     = 0;
     for(size_t i = skip; i < n; ++i) {
-        const double v  = x[i * uC + uCh];
+        const double v  = static_cast<double>(x[i * uC + uCh]);
         const double s0 = v + c * s1 - s2;
         s2              = s1;
         s1              = s0;
@@ -45,9 +46,28 @@ double goertzel(const std::vector<float>& x, int ch, int channels, double freq, 
     return std::sqrt(std::max(0.0, p)) * 2.0 / static_cast<double>(cnt);
 }
 
+template <typename T>
+bool allFinite(const std::vector<T>& x)
+{
+    return std::all_of(x.begin(), x.end(), [](T v) { return std::isfinite(v); });
+}
+
+template <typename T>
+double bandEnergyRms(const std::vector<T>& x, int ch, int channels, const std::vector<double>& freqs, double rate,
+                     size_t skip)
+{
+    double sumSq = 0.0;
+    for(const double freq : freqs) {
+        const double g = goertzel(x, ch, channels, freq, rate, skip);
+        sumSq += g * g;
+    }
+    return freqs.empty() ? 0.0 : std::sqrt(sumSq / static_cast<double>(freqs.size()));
+}
+
 struct Result
 {
     std::vector<float> pcm;
+    std::vector<double> pcm64;
     AudioFormat format;
     uint64_t firstStart{0};
     bool monotonic{true};
@@ -92,10 +112,18 @@ Result decodeAll(QFile& f, const Track& track, int64_t seekMs = -1, AudioDecoder
         else if(b.startTime() + 1 < prevEnd || b.startTime() > prevEnd + 2) {
             r.monotonic = false;
         }
-        prevEnd      = b.endTime();
-        r.lastEnd    = prevEnd;
-        const auto* p = reinterpret_cast<const float*>(b.data());
-        r.pcm.insert(r.pcm.end(), p, p + b.sampleCount());
+        prevEnd   = b.endTime();
+        r.lastEnd = prevEnd;
+        if(b.format().sampleFormat() == SampleFormat::F64) {
+            const size_t old = r.pcm64.size();
+            r.pcm64.resize(old + static_cast<size_t>(b.sampleCount()));
+            std::memcpy(r.pcm64.data() + old, b.data(), static_cast<size_t>(b.byteCount()));
+        }
+        else {
+            const size_t old = r.pcm.size();
+            r.pcm.resize(old + static_cast<size_t>(b.sampleCount()));
+            std::memcpy(r.pcm.data() + old, b.data(), static_cast<size_t>(b.byteCount()));
+        }
     }
     dec.stop();
     return r;
@@ -112,6 +140,8 @@ void resetSettings()
     FySettings s;
     s.setValue(QLatin1String{SettingAreaSelection}, static_cast<int>(AreaSelection::Both));
     s.setValue(QLatin1String{SettingSacdPcmRate}, DefaultSacdPcmRate);
+    s.setValue(QLatin1String{SettingSacdUltrasonicLpf}, DefaultSacdUltrasonicLpf);
+    s.setValue(QLatin1String{SettingSacdFloat64}, false);
     s.setValue(QLatin1String{SettingSacdGainDb}, 0.0);
     s.setValue(QLatin1String{SettingSacdGainWithRg}, false);
     s.setValue(QLatin1String{SettingSacdLfeDb}, 0.0);
@@ -776,6 +806,191 @@ int main(int argc, char** argv)
         check(mt2.comment() == QStringLiteral("Same msg"),
               QStringLiteral("identical message + extraMessage not duplicated, got '%1'").arg(mt2.comment()));
     }
+
+    // 14. Ultrasonic LPF (Off vs 50 kHz / 30 kHz at 176.4 kHz and 352.8 kHz):
+    //     settings validation, audible passband preservation, ultrasonic DSD noise attenuation,
+    //     seek accuracy, and NoSeeking full-track frame count.
+    {
+        resetSettings();
+        FySettings s;
+        check(sacdUltrasonicLpfHz() == 0, QStringLiteral("default sacdUltrasonicLpfHz == 0"));
+        for(const int hz : SupportedSacdUltrasonicLpfs) {
+            s.setValue(QLatin1String{SettingSacdUltrasonicLpf}, hz);
+            check(sacdUltrasonicLpfHz() == hz, QStringLiteral("sacdUltrasonicLpfHz accepts %1").arg(hz));
+        }
+        s.setValue(QLatin1String{SettingSacdUltrasonicLpf}, 45000);
+        check(sacdUltrasonicLpfHz() == 0, QStringLiteral("sacdUltrasonicLpfHz rejects unsupported value"));
+
+        struct LpfCase
+        {
+            int rate;
+            std::vector<double> ultraFreqs;
+        };
+        const std::vector<LpfCase> lpfCases = {
+            {176400, {62000.0, 66000.0, 70000.0, 74000.0, 78000.0, 82000.0}},
+            {352800, {70000.0, 85000.0, 100000.0, 115000.0, 130000.0, 150000.0}},
+        };
+
+        for(const auto& lc : lpfCases) {
+            resetSettings();
+            s.setValue(QLatin1String{SettingSacdPcmRate}, lc.rate);
+            const size_t skip             = static_cast<size_t>(lc.rate / 20); // skip first 50 ms
+            const uint64_t expectedFrames = (static_cast<uint64_t>(lc.rate) * 30ULL) / SacdFrameRate; // 0.4 s
+
+            const auto offRes = decodeAll(f, 0, -1, AudioDecoder::NoSeeking);
+            check(offRes.valid && allFinite(offRes.pcm), QStringLiteral("LPF Off @%1 finite").arg(lc.rate));
+            const double off1k    = goertzel(offRes.pcm, 0, 2, 1000.0, lc.rate, skip);
+            const double off2k    = goertzel(offRes.pcm, 1, 2, 2000.0, lc.rate, skip);
+            const double offUltra = bandEnergyRms(offRes.pcm, 0, 2, lc.ultraFreqs, lc.rate, skip);
+            // Wideband DSD noise in a ~2.8 Hz Goertzel bin is ~1e-4 at 176.4 kHz and higher at 352.8 kHz.
+            check(offUltra > 2e-5, QStringLiteral("LPF Off @%1 has measurable ultrasonic DSD noise (%2)")
+                                       .arg(lc.rate)
+                                       .arg(offUltra));
+
+            const std::vector<double> midUltra = {40000.0, 44000.0, 48000.0};
+            const double offMidUltra           = bandEnergyRms(offRes.pcm, 0, 2, midUltra, lc.rate, skip);
+
+            for(const int lpfHz : {50000, 30000}) {
+                s.setValue(QLatin1String{SettingSacdUltrasonicLpf}, lpfHz);
+                const auto lpfRes = decodeAll(f, 0, -1, AudioDecoder::NoSeeking);
+                check(lpfRes.valid && lpfRes.monotonic && allFinite(lpfRes.pcm),
+                      QStringLiteral("LPF %1Hz @%2 valid & finite").arg(lpfHz).arg(lc.rate));
+
+                const uint64_t outFrames = lpfRes.pcm.size() / 2;
+                check(std::abs(static_cast<int64_t>(outFrames) - static_cast<int64_t>(expectedFrames)) <= 128,
+                      QStringLiteral("LPF %1Hz @%2 NoSeeking frame count %3 vs expected %4")
+                          .arg(lpfHz)
+                          .arg(lc.rate)
+                          .arg(outFrames)
+                          .arg(expectedFrames));
+
+                const double g1k      = goertzel(lpfRes.pcm, 0, 2, 1000.0, lc.rate, skip);
+                const double g2k      = goertzel(lpfRes.pcm, 1, 2, 2000.0, lc.rate, skip);
+                const double diff1kDb = 20.0 * std::log10(std::max(g1k, 1e-12) / std::max(off1k, 1e-12));
+                const double diff2kDb = 20.0 * std::log10(std::max(g2k, 1e-12) / std::max(off2k, 1e-12));
+                check(std::abs(diff1kDb) < 0.5 && std::abs(diff2kDb) < 0.5,
+                      QStringLiteral("LPF %1Hz @%2 passband intact (1kHz %3 dB, 2kHz %4 dB)")
+                          .arg(lpfHz)
+                          .arg(lc.rate)
+                          .arg(diff1kDb, 0, 'f', 3)
+                          .arg(diff2kDb, 0, 'f', 3));
+
+                const double lpfUltra = bandEnergyRms(lpfRes.pcm, 0, 2, lc.ultraFreqs, lc.rate, skip);
+                const double attenDb  = 20.0 * std::log10(std::max(offUltra, 1e-12) / std::max(lpfUltra, 1e-12));
+                check(attenDb > 20.0, QStringLiteral("LPF %1Hz @%2 ultrasonic attenuation %3 dB (off=%4 lpf=%5)")
+                                          .arg(lpfHz)
+                                          .arg(lc.rate)
+                                          .arg(attenDb, 0, 'f', 1)
+                                          .arg(offUltra)
+                                          .arg(lpfUltra));
+
+                if(lpfHz == 30000) {
+                    const double lpfMid  = bandEnergyRms(lpfRes.pcm, 0, 2, midUltra, lc.rate, skip);
+                    const double midAtten = 20.0 * std::log10(std::max(offMidUltra, 1e-12) / std::max(lpfMid, 1e-12));
+                    check(midAtten > 15.0,
+                          QStringLiteral("LPF 30kHz @%1 40-48kHz attenuation %2 dB").arg(lc.rate).arg(midAtten, 0, 'f', 1));
+                }
+
+                // Seek accuracy with LPF enabled
+                const auto seekRes = decodeAll(f, 0, 200);
+                check(seekRes.valid && seekRes.firstStart == 200 && seekRes.monotonic && allFinite(seekRes.pcm),
+                      QStringLiteral("LPF %1Hz @%2 seek 200ms valid & monotonic").arg(lpfHz).arg(lc.rate));
+                const double seek1k = goertzel(seekRes.pcm, 0, 2, 1000.0, lc.rate, skip / 2);
+                check(seek1k > 0.44 && seek1k < 0.56,
+                      QStringLiteral("LPF %1Hz @%2 seek 200ms 1kHz tone got %3").arg(lpfHz).arg(lc.rate).arg(seek1k));
+            }
+        }
+    }
+
+    // 15. SampleFormat::F64 (OutputFloat64=true) across 88.2 / 176.4 / 352.8 kHz, LPF, gain, LFE, and overloads
+    {
+        resetSettings();
+        FySettings s;
+        check(!sacdOutputFloat64(), QStringLiteral("default sacdOutputFloat64 == false"));
+
+        for(const int rate : {88200, 176400, 352800}) {
+            resetSettings();
+            s.setValue(QLatin1String{SettingSacdPcmRate}, rate);
+            const auto f32 = decodeAll(f, 0);
+
+            s.setValue(QLatin1String{SettingSacdFloat64}, true);
+            check(sacdOutputFloat64(), QStringLiteral("sacdOutputFloat64 == true"));
+            const auto f64 = decodeAll(f, 0);
+
+            check(f64.valid && f64.monotonic && f64.format.sampleFormat() == SampleFormat::F64
+                      && f64.format.bytesPerSample() == 8,
+                  QStringLiteral("F64 @%1 format & monotonic").arg(rate));
+            check(allFinite(f64.pcm64) && f64.pcm64.size() == f32.pcm.size(),
+                  QStringLiteral("F64 @%1 finite & sample count matches F32 (%2 vs %3)")
+                      .arg(rate)
+                      .arg(f64.pcm64.size())
+                      .arg(f32.pcm.size()));
+
+            double maxDiff = 0.0;
+            const size_t n = std::min(f64.pcm64.size(), f32.pcm.size());
+            for(size_t i = 0; i < n; ++i) {
+                maxDiff = std::max(maxDiff, std::abs(f64.pcm64[i] - static_cast<double>(f32.pcm[i])));
+            }
+            check(maxDiff < 1e-4, QStringLiteral("F64 @%1 matches F32 closely (maxDiff=%2)").arg(rate).arg(maxDiff));
+        }
+
+        // F64 with Ultrasonic LPF enabled at 352.8 kHz
+        resetSettings();
+        s.setValue(QLatin1String{SettingSacdPcmRate}, 352800);
+        s.setValue(QLatin1String{SettingSacdUltrasonicLpf}, 30000);
+        const auto f32Lpf = decodeAll(f, 0);
+        s.setValue(QLatin1String{SettingSacdFloat64}, true);
+        const auto f64Lpf = decodeAll(f, 0);
+        check(f64Lpf.valid && f64Lpf.format.sampleFormat() == SampleFormat::F64 && allFinite(f64Lpf.pcm64)
+                  && f64Lpf.pcm64.size() == f32Lpf.pcm.size(),
+              QStringLiteral("F64 + 30kHz LPF @352.8kHz valid & matches F32 size"));
+        const double g64Lpf = goertzel(f64Lpf.pcm64, 0, 2, 1000.0, 352800.0, 352800 / 20);
+        check(g64Lpf > 0.44 && g64Lpf < 0.56, QStringLiteral("F64 + 30kHz LPF 1kHz tone got %1").arg(g64Lpf));
+
+        // F64 + manual gain (+6 dB)
+        resetSettings();
+        s.setValue(QLatin1String{SettingSacdFloat64}, true);
+        s.setValue(QLatin1String{SettingSacdGainDb}, 6.0);
+        const auto f64Boost = decodeAll(f, 0);
+        const double gBoost = goertzel(f64Boost.pcm64, 0, 2, 1000.0, f64Boost.rate, 2000);
+        check(f64Boost.valid && f64Boost.format.sampleFormat() == SampleFormat::F64 && gBoost > 0.90 && gBoost < 1.06,
+              QStringLiteral("F64 +6dB gain got %1").arg(gBoost));
+
+        // F64 + LFE adjust (-10 dB on 3.1 ISO)
+        if(!layout31Path.isEmpty()) {
+            resetSettings();
+            s.setValue(QLatin1String{SettingSacdFloat64}, true);
+            s.setValue(QLatin1String{SettingSacdLfeDb}, -10.0);
+            QFile f31(layout31Path);
+            check(f31.open(QIODevice::ReadOnly), QStringLiteral("F64 open 3.1 ISO"));
+            const auto rLfe   = decodeAll(f31, 0);
+            const double gFl  = goertzel(rLfe.pcm64, 0, 4, 500.0, rLfe.rate, 2000);
+            const double gLfe = goertzel(rLfe.pcm64, 3, 4, 2000.0, rLfe.rate, 2000);
+            check(rLfe.valid && rLfe.format.sampleFormat() == SampleFormat::F64 && gFl > 0.44 && gFl < 0.56
+                      && gLfe > 0.13 && gLfe < 0.19,
+                  QStringLiteral("F64 3.1 LFE -10dB FL=%1 LFE=%2").arg(gFl).arg(gLfe));
+        }
+
+        // F64 overload warning detection via takeWarnings()
+        resetSettings();
+        s.setValue(QLatin1String{SettingSacdFloat64}, true);
+        s.setValue(QLatin1String{SettingSacdGainDb}, 24.0);
+        s.setValue(QLatin1String{SettingSacdLogOverloads}, true);
+        SacdDecoder dec;
+        AudioSource src{f.fileName(), &f};
+        Track t(f.fileName(), 0);
+        f.seek(0);
+        const auto fmt = dec.init(src, t, {});
+        check(fmt.has_value() && fmt->sampleFormat() == SampleFormat::F64, QStringLiteral("F64 overload init"));
+        while(dec.readAudio(16384).status == AudioDecoder::ReadStatus::DecodedAudio) { }
+        const QStringList warnings = dec.takeWarnings();
+        check(!warnings.isEmpty() && warnings.size() <= 16
+                  && warnings.first().contains(QStringLiteral("overload"), Qt::CaseInsensitive),
+              QStringLiteral("F64 takeWarnings returns rate-limited overload warnings (got %1)").arg(warnings.size()));
+        dec.stop();
+    }
+
+    resetSettings();
 
     if(errors == 0) {
         qInfo() << "ALL BACKEND TESTS PASSED";

@@ -99,9 +99,11 @@ private:
 
     int m_channels{2};
     int m_outRate{DefaultSacdPcmRate};
-    float m_gain{1.0F};
+    int m_lpfHz{DefaultSacdUltrasonicLpf};
+    bool m_outputFloat64{false};
+    double m_gain{1.0};
     int m_lfeChannel{-1};
-    float m_lfeGain{1.0F};
+    double m_lfeGain{1.0};
     bool m_logOverloads{false};
     int m_overloadLogs{0};
     bool m_useRawDsdSwr{false};
@@ -123,8 +125,8 @@ private:
 
     std::vector<uint8_t> m_dsdSilence;
     std::vector<float> m_native;
-    std::vector<float> m_converted;
-    std::vector<float> m_pending;
+    std::vector<uint8_t> m_converted;
+    std::vector<uint8_t> m_pending;
     size_t m_pendingPos{0};
     bool m_eof{false};
     bool m_flushedResampler{false};
