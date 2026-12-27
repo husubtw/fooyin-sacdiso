@@ -41,7 +41,55 @@ using namespace Qt::StringLiterals;
 
 namespace Fooyin::SacdIso {
 namespace {
-constexpr int BlockSectors = 32;
+constexpr int BlockSectors    = 32;
+constexpr int MaxTextChannels = 8;
+
+bool isAsciiLetter(char ch)
+{
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+}
+
+QString normalizeLanguageCode(const QString& lang)
+{
+    const QString s = lang.trimmed().toLower();
+    if(s.size() == 2 && s[0] >= u'a' && s[0] <= u'z' && s[1] >= u'a' && s[1] <= u'z') {
+        return s;
+    }
+    return {};
+}
+
+//! Builds channel priority order [0..count-1]: matching `prefLang` (within `langLimit`) first, then remaining in order.
+std::vector<int> textChannelOrder(const uint8_t* langTable, int count, const QString& prefLang, int langLimit)
+{
+    std::vector<int> order;
+    order.reserve(static_cast<size_t>(count));
+    if(!prefLang.isEmpty()) {
+        const char p0    = prefLang[0].toLatin1();
+        const char p1    = prefLang[1].toLatin1();
+        const int limit  = std::min(count, langLimit);
+        for(int ch = 0; ch < limit; ++ch) {
+            const uint8_t* entry = langTable + static_cast<size_t>(ch) * 4;
+            const char c0        = static_cast<char>(entry[0]);
+            const char c1        = static_cast<char>(entry[1]);
+            if(isAsciiLetter(c0) && isAsciiLetter(c1) && (c0 | 0x20) == p0 && (c1 | 0x20) == p1) {
+                order.push_back(ch);
+            }
+        }
+    }
+    for(int ch = 0; ch < count; ++ch) {
+        if(std::find(order.begin(), order.end(), ch) == order.end()) {
+            order.push_back(ch);
+        }
+    }
+    return order;
+}
+
+void fillIfEmpty(QString& dst, const QString& src)
+{
+    if(dst.isEmpty() && !src.isEmpty()) {
+        dst = src;
+    }
+}
 
 constexpr const char* const GenreNames[] = {
     "Not used",      "Not defined",   "Adult Contemporary", "Alternative Rock", "Children's Music",
@@ -178,7 +226,7 @@ struct AreaToc
     bool valid{false};
 };
 
-AreaToc parseAreaToc(const QByteArray& data)
+AreaToc parseAreaToc(const QByteArray& data, const QString& prefLang)
 {
     AreaToc out;
 
@@ -199,6 +247,12 @@ AreaToc parseAreaToc(const QByteArray& data)
         return out;
     }
 
+    const uint8_t sampleFreqCode = base[20];
+    if(sampleFreqCode != 4 && sampleFreqCode != 0) {
+        qCWarning(SACD_IMG) << "Unsupported SACD sample frequency code" << sampleFreqCode;
+        return out;
+    }
+
     SacdArea& area = out.area;
 
     int tocSectors      = be16(base + 10);
@@ -207,13 +261,14 @@ AreaToc parseAreaToc(const QByteArray& data)
         tocSectors = available;
     }
 
-    area.frameFormat       = static_cast<SacdFrameFormat>(base[21] & 0x0F);
-    area.channelCount      = base[32];
-    area.loudspeakerConfig = base[33] & 0x1F;
-    area.areaStartLsn      = be32(base + 72);
-    area.areaEndLsn        = be32(base + 76);
-    const int trackCount   = base[69];
-    const int charset      = base[88 + 2] & 0x07;
+    area.frameFormat        = static_cast<SacdFrameFormat>(base[21] & 0x0F);
+    area.channelCount       = base[32];
+    area.loudspeakerConfig  = base[33] & 0x1F;
+    area.areaStartLsn       = be32(base + 72);
+    area.areaEndLsn         = be32(base + 76);
+    const int trackCount    = base[69];
+    const int textAreaCount = std::clamp<int>(base[80], 0, MaxTextChannels);
+    const int defaultCharset = base[88 + 2] & 0x07;
 
     if(area.channelCount < 1 || area.channelCount > 6) {
         qCWarning(SACD_IMG) << "Unsupported channel count" << area.channelCount;
@@ -225,7 +280,7 @@ AreaToc parseAreaToc(const QByteArray& data)
 
     const auto copyOffset = be16(base + 146);
     if(copyOffset > 0 && copyOffset < SacdSectorSize) {
-        area.copyright = decodeText(base + copyOffset, base + SacdSectorSize, charset);
+        area.copyright = decodeText(base + copyOffset, base + SacdSectorSize, defaultCharset);
     }
 
     area.tracks.resize(static_cast<size_t>(trackCount));
@@ -233,8 +288,8 @@ AreaToc parseAreaToc(const QByteArray& data)
         area.tracks[static_cast<size_t>(i)].number = i + 1;
     }
 
-    int textIndex = 0;
-    int sector    = 1;
+    std::vector<std::pair<const uint8_t*, const uint8_t*>> textBlocks;
+    int sector = 1;
     while(sector < tocSectors) {
         const uint8_t* p = base + static_cast<size_t>(sector) * SacdSectorSize;
 
@@ -248,71 +303,10 @@ AreaToc parseAreaToc(const QByteArray& data)
                 ++nextSector;
             }
 
-            const uint8_t* textEnd = base + static_cast<size_t>(nextSector) * SacdSectorSize;
-            const size_t textSize  = static_cast<size_t>(textEnd - p);
-
-            if(textIndex == 0) {
-                for(int i = 0; i < trackCount; ++i) {
-                    const size_t posOffset = 8 + static_cast<size_t>(i) * 2;
-                    if(posOffset + 2 > textSize) {
-                        break;
-                    }
-                    const uint16_t pos = be16(p + posOffset);
-                    if(pos == 0 || static_cast<size_t>(pos) + 4 > textSize) {
-                        continue;
-                    }
-
-                    const uint8_t* t = p + pos;
-                    const int amount = *t;
-                    t += 4;
-
-                    auto& track = area.tracks[static_cast<size_t>(i)];
-
-                    for(int j = 0; j < amount && (textEnd - t) > 2; ++j) {
-                        const uint8_t type = *t;
-                        t += 2; // type + unknown byte
-
-                        if(t < textEnd && *t != 0) {
-                            const QString text = decodeText(t, textEnd, charset);
-                            switch(type) {
-                                case 0x01:
-                                    track.title = text;
-                                    break;
-                                case 0x02:
-                                    track.performer = text;
-                                    break;
-                                case 0x03:
-                                    track.songwriter = text;
-                                    break;
-                                case 0x04:
-                                    track.composer = text;
-                                    break;
-                                case 0x05:
-                                    track.arranger = text;
-                                    break;
-                                case 0x06:
-                                    track.message = text;
-                                    break;
-                                case 0x07:
-                                    track.extraMessage = text;
-                                    break;
-                                default:
-                                    break; // phonetic variants are ignored
-                            }
-                        }
-
-                        if(j < amount - 1) {
-                            while(t < textEnd && *t != 0) {
-                                ++t;
-                            }
-                            while(t < textEnd && *t == 0) {
-                                ++t;
-                            }
-                        }
-                    }
-                }
+            if(static_cast<int>(textBlocks.size()) < MaxTextChannels) {
+                const uint8_t* textEnd = base + static_cast<size_t>(nextSector) * SacdSectorSize;
+                textBlocks.emplace_back(p, textEnd);
             }
-            ++textIndex;
             sector = nextSector;
         }
         else if(std::memcmp(p, "SACD_IGL", 8) == 0) {
@@ -367,6 +361,79 @@ AreaToc parseAreaToc(const QByteArray& data)
         }
     }
 
+    if(!textBlocks.empty()) {
+        const int parsedBlocks = static_cast<int>(textBlocks.size());
+        const int langLimit    = (textAreaCount > 0) ? std::min(parsedBlocks, textAreaCount) : parsedBlocks;
+        const auto order       = textChannelOrder(base + 88, parsedBlocks, prefLang, langLimit);
+
+        for(const int ch : order) {
+            const auto [p, textEnd] = textBlocks[static_cast<size_t>(ch)];
+            const size_t textSize   = static_cast<size_t>(textEnd - p);
+            const int charset       = (ch < MaxTextChannels) ? (base[88 + static_cast<size_t>(ch) * 4 + 2] & 0x07)
+                                                             : defaultCharset;
+
+            for(int i = 0; i < trackCount; ++i) {
+                const size_t posOffset = 8 + static_cast<size_t>(i) * 2;
+                if(posOffset + 2 > textSize) {
+                    break;
+                }
+                const uint16_t pos = be16(p + posOffset);
+                if(pos == 0 || static_cast<size_t>(pos) + 4 > textSize) {
+                    continue;
+                }
+
+                const uint8_t* t = p + pos;
+                const int amount = *t;
+                t += 4;
+
+                auto& track = area.tracks[static_cast<size_t>(i)];
+
+                for(int j = 0; j < amount && (textEnd - t) > 2; ++j) {
+                    const uint8_t type = *t;
+                    t += 2; // type + unknown byte
+
+                    if(t < textEnd && *t != 0) {
+                        const QString text = decodeText(t, textEnd, charset);
+                        switch(type) {
+                            case 0x01:
+                                fillIfEmpty(track.title, text);
+                                break;
+                            case 0x02:
+                                fillIfEmpty(track.performer, text);
+                                break;
+                            case 0x03:
+                                fillIfEmpty(track.songwriter, text);
+                                break;
+                            case 0x04:
+                                fillIfEmpty(track.composer, text);
+                                break;
+                            case 0x05:
+                                fillIfEmpty(track.arranger, text);
+                                break;
+                            case 0x06:
+                                fillIfEmpty(track.message, text);
+                                break;
+                            case 0x07:
+                                fillIfEmpty(track.extraMessage, text);
+                                break;
+                            default:
+                                break; // phonetic variants are ignored
+                        }
+                    }
+
+                    if(j < amount - 1) {
+                        while(t < textEnd && *t != 0) {
+                            ++t;
+                        }
+                        while(t < textEnd && *t == 0) {
+                            ++t;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Drop tracks which never received a track list entry.
     std::erase_if(area.tracks, [](const SacdTrack& track) { return track.startLsn == 0 || track.lengthLsn == 0; });
 
@@ -415,7 +482,7 @@ AreaToc parseAreaToc(const QByteArray& data)
 }
 
 bool loadArea(QIODevice* device, uint32_t toc1, uint32_t toc2, uint32_t sizeSectors, SacdSectorFormat format,
-              SacdArea& area)
+              const QString& prefLang, SacdArea& area)
 {
     if(sizeSectors == 0 || sizeSectors > 96) {
         sizeSectors = 96;
@@ -431,7 +498,7 @@ bool loadArea(QIODevice* device, uint32_t toc1, uint32_t toc2, uint32_t sizeSect
             continue;
         }
 
-        auto toc = parseAreaToc(data);
+        auto toc = parseAreaToc(data, prefLang);
         if(toc.valid) {
             area = std::move(toc.area);
             return true;
@@ -636,7 +703,7 @@ bool isSacdImage(QIODevice* device)
     return detectSacdSectorFormat(device, format);
 }
 
-bool readSacdDisc(QIODevice* device, SacdDisc& disc, QString* error)
+bool readSacdDisc(QIODevice* device, SacdDisc& disc, QString* error, const QString& preferredLanguage)
 {
     auto fail = [&](const QString& message) {
         if(error) {
@@ -693,11 +760,20 @@ bool readSacdDisc(QIODevice* device, SacdDisc& disc, QString* error)
     const uint16_t area1Size = be16(m + 84);
     const uint16_t area2Size = be16(m + 86);
 
-    // Master text (first locale only)
+    const QString prefLang = normalizeLanguageCode(preferredLanguage);
+
+    // Master text (sectors 1..8 map 1-to-1 to text channels 0..7)
     {
-        const int charset = m[136 + 2] & 0x07;
-        const uint8_t* t  = m + SacdSectorSize;
-        if(std::memcmp(t, "SACDText", 8) == 0) {
+        const int textAreaCount = std::clamp<int>(m[128], 0, MaxTextChannels);
+        const int channelCount  = std::max(textAreaCount, 1);
+        const auto order        = textChannelOrder(m + 136, channelCount, prefLang, channelCount);
+
+        for(const int ch : order) {
+            const uint8_t* t = m + static_cast<size_t>(1 + ch) * SacdSectorSize;
+            if(std::memcmp(t, "SACDText", 8) != 0) {
+                continue;
+            }
+            const int charset   = m[136 + static_cast<size_t>(ch) * 4 + 2] & 0x07;
             const uint8_t* tEnd = t + SacdSectorSize;
             auto text           = [&](int index) -> QString {
                 const uint16_t pos = be16(t + 16 + index * 2);
@@ -707,23 +783,23 @@ bool readSacdDisc(QIODevice* device, SacdDisc& disc, QString* error)
                 return decodeText(t + pos, tEnd, charset);
             };
 
-            disc.albumTitle     = text(0);
-            disc.albumArtist    = text(1);
-            disc.albumPublisher = text(2);
-            disc.albumCopyright = text(3);
-            disc.discTitle      = text(8);
-            disc.discArtist     = text(9);
-            disc.discPublisher  = text(10);
-            disc.discCopyright  = text(11);
+            fillIfEmpty(disc.albumTitle, text(0));
+            fillIfEmpty(disc.albumArtist, text(1));
+            fillIfEmpty(disc.albumPublisher, text(2));
+            fillIfEmpty(disc.albumCopyright, text(3));
+            fillIfEmpty(disc.discTitle, text(8));
+            fillIfEmpty(disc.discArtist, text(9));
+            fillIfEmpty(disc.discPublisher, text(10));
+            fillIfEmpty(disc.discCopyright, text(11));
         }
     }
 
     SacdArea area;
-    if((area1Toc1 > 0 || area1Toc2 > 0) && loadArea(device, area1Toc1, area1Toc2, area1Size, format, area)) {
+    if((area1Toc1 > 0 || area1Toc2 > 0) && loadArea(device, area1Toc1, area1Toc2, area1Size, format, prefLang, area)) {
         disc.areas.push_back(std::move(area));
     }
     area = {};
-    if((area2Toc1 > 0 || area2Toc2 > 0) && loadArea(device, area2Toc1, area2Toc2, area2Size, format, area)) {
+    if((area2Toc1 > 0 || area2Toc2 > 0) && loadArea(device, area2Toc1, area2Toc2, area2Size, format, prefLang, area)) {
         disc.areas.push_back(std::move(area));
     }
 

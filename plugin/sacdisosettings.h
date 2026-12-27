@@ -22,6 +22,9 @@
 
 #include <core/coresettings.h>
 
+#include <QLocale>
+#include <QString>
+
 #include <algorithm>
 #include <array>
 
@@ -43,6 +46,7 @@ constexpr auto SettingSacdGainWithRg    = "SacdIso/GainWithReplayGain";
 constexpr auto SettingSacdLfeDb         = "SacdIso/LfeDb";
 constexpr auto SettingSacdLogOverloads  = "SacdIso/LogOverloads";
 constexpr auto SettingSacdEditedMaster  = "SacdIso/EditedMaster";
+constexpr auto SettingSacdTextLanguage  = "SacdIso/TextLanguage";
 constexpr auto SettingEditableTags      = "SacdIso/EditableTags";
 constexpr auto SettingStoreTagsWithIso  = "SacdIso/StoreTagsWithIso";
 constexpr auto SettingLinkedTags        = "SacdIso/LinkedTags";
@@ -130,6 +134,36 @@ inline bool sacdEditedMaster()
 {
     const FySettings settings;
     return settings.value(QLatin1String{SettingSacdEditedMaster}, false).toBool();
+}
+
+namespace detail {
+inline bool isIso639_1(const QString& code)
+{
+    return code.size() == 2 && code[0] >= QLatin1Char{'a'} && code[0] <= QLatin1Char{'z'}
+        && code[1] >= QLatin1Char{'a'} && code[1] <= QLatin1Char{'z'};
+}
+} // namespace detail
+
+//! Preferred Scarletbook text language: "" (disc default / channel 1), "auto" (system locale), or 2-letter ISO 639-1.
+inline QString sacdTextLanguage()
+{
+    const FySettings settings;
+    const QString lang = settings.value(QLatin1String{SettingSacdTextLanguage}).toString().trimmed().toLower();
+    if(lang.isEmpty() || lang == QLatin1String{"auto"} || detail::isIso639_1(lang)) {
+        return lang;
+    }
+    return {};
+}
+
+//! Resolves sacdTextLanguage() to "" (disc default) or a lowercase 2-letter ISO 639-1 code.
+inline QString resolvedSacdTextLanguage()
+{
+    const QString lang = sacdTextLanguage();
+    if(lang == QLatin1String{"auto"}) {
+        const QString sys = QLocale::system().name().left(2).toLower();
+        return detail::isIso639_1(sys) ? sys : QString{};
+    }
+    return lang;
 }
 
 //! Whether external XML metabase reading/writing is enabled (foo_input_sacd compatible).

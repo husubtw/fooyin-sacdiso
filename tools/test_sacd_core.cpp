@@ -267,6 +267,166 @@ int runUnitTests()
     check(SacdFrameReader::lastTimecode(&buf, 550, 551, lastTc) && lastTc == 12,
           "lastTimecode returns LAST timecode (12) in multi-frame sector, not first (10)");
 
+    // 2. Multi-language Master TOC + Area TOC selection, per-channel charsets, per-field fallback,
+    //    and Area TOC sample_frequency validation.
+    {
+        constexpr int MultiSectors = 530;
+        QByteArray mImg(MultiSectors * SacdSectorSize, '\0');
+        auto* mb = reinterpret_cast<uint8_t*>(mImg.data());
+
+        // Master TOC at LSN 510: 2 text channels (ch0 = ja Shift-JIS, ch1 = en ISO-8859-1)
+        uint8_t* mm = mb + SacdMasterTocLsn * SacdSectorSize;
+        std::memcpy(mm, "SACDMTOC", 8);
+        mm[8] = 1;
+        mm[9] = 0x14;
+        writeBe32(mm + 64, 520);
+        writeBe16(mm + 84, 5); // hdr + 2x SACDTTxt + SACDTRL1 + SACDTRL2
+        mm[128] = 2;
+        mm[136] = 'j';
+        mm[137] = 'a';
+        mm[138] = 3; // Shift-JIS
+        mm[140] = 'e';
+        mm[141] = 'n';
+        mm[142] = 2; // ISO-8859-1
+
+        // Master SACDText ch0 (sector 1, ja Shift-JIS): albumTitle + albumPublisher (albumArtist omitted)
+        uint8_t* mt0 = mm + 1 * SacdSectorSize;
+        std::memcpy(mt0, "SACDText", 8);
+        writeBe16(mt0 + 16 + 0 * 2, 0x60); // albumTitle
+        writeBe16(mt0 + 16 + 2 * 2, 0x80); // albumPublisher
+        const uint8_t sjisAlbum[] = {0x89, 0xB9, 0x8A, 0x79, 0x00}; // "音楽"
+        std::memcpy(mt0 + 0x60, sjisAlbum, sizeof(sjisAlbum));
+        const char jpPub[] = "JP Label";
+        std::memcpy(mt0 + 0x80, jpPub, sizeof(jpPub));
+
+        // Master SACDText ch1 (sector 2, en ISO-8859-1): albumTitle + albumArtist (albumPublisher omitted)
+        uint8_t* mt1 = mm + 2 * SacdSectorSize;
+        std::memcpy(mt1, "SACDText", 8);
+        writeBe16(mt1 + 16 + 0 * 2, 0x60); // albumTitle
+        writeBe16(mt1 + 16 + 1 * 2, 0x80); // albumArtist
+        const char enAlbum[] = "Music Album";
+        std::memcpy(mt1 + 0x60, enAlbum, sizeof(enAlbum));
+        const char enArtist[] = "English Artist";
+        std::memcpy(mt1 + 0x80, enArtist, sizeof(enArtist));
+
+        // Area TOC at LSN 520: TWOCHTOC, 2 text channels (ch0 = ja Shift-JIS, ch1 = en ISO-8859-1)
+        uint8_t* ma = mb + 520 * SacdSectorSize;
+        std::memcpy(ma, "TWOCHTOC", 8);
+        ma[8]  = 1;
+        ma[9]  = 0x14;
+        writeBe16(ma + 10, 5);
+        ma[20] = 4; // DSD64
+        ma[21] = 3; // DSD 3-in-16
+        ma[32] = 2; // stereo
+        ma[33] = 0;
+        ma[69] = 1; // 1 track
+        writeBe32(ma + 72, 526);
+        writeBe32(ma + 76, 528);
+        ma[80] = 2;
+        ma[88] = 'j';
+        ma[89] = 'a';
+        ma[90] = 3; // Shift-JIS
+        ma[92] = 'e';
+        ma[93] = 'n';
+        ma[94] = 2; // ISO-8859-1
+
+        // Sector 1: SACDTTxt ch0 (ja Shift-JIS): title ("曲") + composer ("JP Composer"), performer omitted
+        uint8_t* t0 = ma + 1 * SacdSectorSize;
+        std::memcpy(t0, "SACDTTxt", 8);
+        writeBe16(t0 + 8, 0x40);
+        t0[0x40]   = 2;
+        size_t o0  = 0x44;
+        t0[o0++]   = 0x01;
+        t0[o0++]   = 0x00;
+        const uint8_t sjisTrack[] = {0x8B, 0xC8, 0x00}; // "曲"
+        std::memcpy(t0 + o0, sjisTrack, sizeof(sjisTrack));
+        o0 += sizeof(sjisTrack);
+        t0[o0++] = 0x04;
+        t0[o0++] = 0x00;
+        const char jpComp[] = "JP Composer";
+        std::memcpy(t0 + o0, jpComp, sizeof(jpComp));
+
+        // Sector 2: SACDTTxt ch1 (en ISO-8859-1): title ("Song One") + performer ("EN Performer"), composer omitted
+        uint8_t* t1 = ma + 2 * SacdSectorSize;
+        std::memcpy(t1, "SACDTTxt", 8);
+        writeBe16(t1 + 8, 0x40);
+        t1[0x40]   = 2;
+        size_t o1  = 0x44;
+        t1[o1++]   = 0x01;
+        t1[o1++]   = 0x00;
+        const char enTrack[] = "Song One";
+        std::memcpy(t1 + o1, enTrack, sizeof(enTrack));
+        o1 += sizeof(enTrack);
+        t1[o1++] = 0x02;
+        t1[o1++] = 0x00;
+        const char enPerf[] = "EN Performer";
+        std::memcpy(t1 + o1, enPerf, sizeof(enPerf));
+
+        // Sector 3: SACDTRL1
+        uint8_t* mtrl1 = ma + 3 * SacdSectorSize;
+        std::memcpy(mtrl1, "SACDTRL1", 8);
+        writeBe32(mtrl1 + 8, 526);
+        writeBe32(mtrl1 + 8 + 255 * 4, 2);
+
+        // Sector 4: SACDTRL2
+        uint8_t* mtrl2 = ma + 4 * SacdSectorSize;
+        std::memcpy(mtrl2, "SACDTRL2", 8);
+
+        QBuffer mBuf(&mImg);
+        check(mBuf.open(QIODevice::ReadOnly), "multi-lang QBuffer open");
+
+        // Default (""): ch0 (ja) preferred, missing fields fall back to ch1 (en)
+        SacdDisc dDefault;
+        check(readSacdDisc(&mBuf, dDefault, &err), "multi-lang default read");
+        check(dDefault.albumTitle == QString::fromUtf8("音楽"), "default master ch0 Shift-JIS albumTitle");
+        check(dDefault.albumArtist == QStringLiteral("English Artist"), "default master albumArtist fallback to ch1");
+        check(dDefault.albumPublisher == QStringLiteral("JP Label"), "default master ch0 albumPublisher");
+        if(dDefault.areas.size() == 1 && dDefault.areas[0].tracks.size() == 1) {
+            const auto& tr = dDefault.areas[0].tracks[0];
+            check(tr.title == QString::fromUtf8("曲"), "default area ch0 Shift-JIS title");
+            check(tr.performer == QStringLiteral("EN Performer"), "default area performer fallback to ch1");
+            check(tr.composer == QStringLiteral("JP Composer"), "default area ch0 composer");
+        }
+        else {
+            check(false, "default multi-lang area/track count");
+        }
+
+        // Preferred "EN" (case-insensitive): ch1 (en) preferred, missing fields fall back to ch0 (ja)
+        SacdDisc dEn;
+        check(readSacdDisc(&mBuf, dEn, &err, QStringLiteral("EN")), "multi-lang EN read");
+        check(dEn.albumTitle == QStringLiteral("Music Album"), "EN master ch1 albumTitle");
+        check(dEn.albumArtist == QStringLiteral("English Artist"), "EN master ch1 albumArtist");
+        check(dEn.albumPublisher == QStringLiteral("JP Label"), "EN master albumPublisher fallback to ch0");
+        if(dEn.areas.size() == 1 && dEn.areas[0].tracks.size() == 1) {
+            const auto& tr = dEn.areas[0].tracks[0];
+            check(tr.title == QStringLiteral("Song One"), "EN area ch1 title");
+            check(tr.performer == QStringLiteral("EN Performer"), "EN area ch1 performer");
+            check(tr.composer == QStringLiteral("JP Composer"), "EN area composer fallback to ch0");
+        }
+        else {
+            check(false, "EN multi-lang area/track count");
+        }
+
+        // Non-matching "fr": falls back to ch0 first, then ch1
+        SacdDisc dFr;
+        check(readSacdDisc(&mBuf, dFr, &err, QStringLiteral("fr")), "multi-lang fr fallback read");
+        check(dFr.albumTitle == QString::fromUtf8("音楽"), "fr fallback uses ch0 albumTitle");
+        check(dFr.albumArtist == QStringLiteral("English Artist"), "fr fallback fills albumArtist from ch1");
+
+        // Area TOC sample_frequency validation: 0 (synthetic) accepted; 5 (DSD128) and 14 (48 kHz DSD64) rejected
+        ma[20] = 0;
+        SacdDisc dZeroRate;
+        check(readSacdDisc(&mBuf, dZeroRate, &err), "sample_frequency=0 accepted");
+
+        ma[20] = 5;
+        SacdDisc dDsd128;
+        check(!readSacdDisc(&mBuf, dDsd128, &err), "sample_frequency=5 (DSD128) rejected");
+
+        ma[20] = 14;
+        SacdDisc d48k;
+        check(!readSacdDisc(&mBuf, d48k, &err), "sample_frequency=14 (48kHz DSD64) rejected");
+    }
+
     return errors;
 }
 } // namespace
@@ -277,6 +437,7 @@ int main(int argc, char** argv)
 
     QString isoPath;
     QString compareMd5Path;
+    QString preferredLang;
     bool metadataOnly  = false;
     bool runUnits      = false;
     int expectedPsnSz  = 0;
@@ -290,6 +451,9 @@ int main(int argc, char** argv)
         }
         else if(arg == QLatin1String("--unit-tests")) {
             runUnits = true;
+        }
+        else if(arg == QLatin1String("--lang") && i + 1 < argc) {
+            preferredLang = QString::fromLocal8Bit(argv[++i]);
         }
         else if(arg == QLatin1String("--expect-sector-size") && i + 1 < argc) {
             expectedPsnSz = QString::fromLocal8Bit(argv[++i]).toInt();
@@ -341,7 +505,7 @@ int main(int argc, char** argv)
 
     SacdDisc disc;
     QString err;
-    if(!readSacdDisc(&f, disc, &err)) {
+    if(!readSacdDisc(&f, disc, &err, preferredLang)) {
         qWarning() << "read fail:" << err;
         return 1;
     }

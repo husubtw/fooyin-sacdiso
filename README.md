@@ -9,12 +9,12 @@ Scarletbook Super Audio CD (`.iso`) input plugin for [fooyin](https://github.com
 
 ## Features
 
-- Reads 2048-byte LSN and 2064-byte raw PSN Scarletbook SACD `.iso` images, exposing stereo and multichannel areas (falling back to the available area on single-area discs).
-- Extracts disc and track metadata: album/disc title, artist, performer, composer, songwriter (`LYRICIST`), arranger (`ARRANGER`), comment, year/date, multi-disc numbers, catalogue number (`CATALOGNUMBER`), publisher (`LABEL`), copyright (`COPYRIGHT`), Master TOC genres, per-track `SACD_IGL` genre and ISRC, and `SACD_AREA`.
-- Decodes DSD64 (`2822400 Hz`, 1-bit) and DST-compressed areas through FFmpeg (`libavcodec`, `libavutil`, `libswresample`), selecting the single-resampler `AV_SAMPLE_FMT_DSD` path on `libavutil >= 61.7.100` and falling back to float PCM decode on `FFmpeg >= 5.1`.
-- Outputs 32-bit float PCM at 44.1, 48.0, 88.2, 96.0, 176.4, 192.0, 352.8, or 384.0 kHz (default `176.4 kHz`) with Scarletbook `loudspeaker_config` (`0..6`) channel layouts (mono, stereo, 3.0, quad, 3.1, 5.0, 5.1).
+- Reads 2048-byte LSN and 2064-byte raw PSN Scarletbook SACD `.iso` images, exposing stereo and multichannel areas (falling back to the available area on single-area discs) and rejecting non-DSD64 area sample frequency codes.
+- Extracts disc and track metadata across all Scarletbook language channels (`SACDText` sectors 1..8 and multiple `SACDTTxt` blocks) with per-channel character-set decoding, configurable preferred language, and per-field fallback: album/disc title, artist, performer, composer, songwriter (`LYRICIST`), arranger (`ARRANGER`), comment (`message` and `extraMessage`), year/date, multi-disc numbers, catalogue number (`CATALOGNUMBER`), publisher (`LABEL`), copyright (`COPYRIGHT`, falling back to Area TOC copyright), Master TOC genres, per-track `SACD_IGL` genre and ISRC, and `SACD_AREA`.
+- Decodes DSD64 (`2822400 Hz`, 1-bit) and DST-compressed areas through FFmpeg (`libavcodec`, `libavutil`, `libswresample`) using the fooyin 0.16 `readAudio()` / `takeWarnings()` / `abortToken()` decoder API, selecting the single-resampler `AV_SAMPLE_FMT_DSD` path on `libavutil >= 61.7.100` and falling back to float PCM decode on `FFmpeg >= 5.1`.
+- Outputs 32-bit or 64-bit float PCM at 44.1, 48.0, 88.2, 96.0, 176.4, 192.0, 352.8, or 384.0 kHz (default `176.4 kHz`), with an optional ultrasonic low-pass filter (`Off`, `50`, `40`, or `30 kHz`) and Scarletbook `loudspeaker_config` (`0..6`) channel layouts (mono, stereo, 3.0, quad, 3.1, 5.0, 5.1).
 - Supports timecode-based seeking, manual gain (`-24.0` to `+24.0 dB`) with ReplayGain and offline-scan bypass, LFE adjustment (`-10 / 0 / +10 dB`), rate-limited overload logging (up to 16 warnings per track), and Edited Master playback.
-- Stores tag edits, ReplayGain, ratings, play counts, and cover art (`Front`, `Back`, `Artist`, `Other`) in `foo_input_sacd`-compatible XML metabase files (`v1.2`) without modifying `.iso` images, leaving empty covers to fall back to folder artwork.
+- Stores tag edits, ReplayGain, ratings, play counts, and cover art (`Front`, `Back`, `Artist`, `Other`) in `foo_input_sacd`-compatible XML metabase files (`v1.2`) with thread-safe access and per-reader XML caching without modifying `.iso` images, leaving empty covers to fall back to folder artwork.
 - Exposes settings in **Settings → Plugins → SACD ISO → Configure** or **Settings → Playback → Decoding** (**Super Audio CD (SACD ISO)**, priority `100`).
 
 ## Compatibility & Requirements
@@ -160,17 +160,20 @@ Open **SACD ISO Settings** from **Settings → Plugins → SACD ISO → Configur
 | Section | Setting | Options / Range | Default |
 | --- | --- | --- | --- |
 | **Output (PCM)** | `PCM sample rate` | `44.1 / 48.0 / 88.2 / 96.0 / 176.4 / 192.0 / 352.8 / 384.0 kHz` | `176.4 kHz` |
+| **Output (PCM)** | `Output format` | `32-bit float` / `64-bit float` | `32-bit float` |
+| **Output (PCM)** | `Ultrasonic filter` | `Off (Resampler default)` / `50 kHz (Scarletbook)` / `40 kHz` / `30 kHz` | `Off (Resampler default)` |
 | **Output (PCM)** | `Gain` | `-24.0` to `+24.0 dB` (`0.5 dB` step) | `0.0 dB` |
 | **Output (PCM)** | `Apply gain when ReplayGain is present` | On / Off | Off |
 | **Output (PCM)** | `LFE adjust` | `-10 dB` / `0 dB (Unchanged)` / `+10 dB` | `0 dB (Unchanged)` |
 | **Output (PCM)** | `Log overloads` | On / Off | Off |
 | **Input / Playback** | `Preferable area` | `Stereo and multichannel` / `Stereo only` / `Multichannel only` | `Stereo and multichannel` |
+| **Input / Playback** | `Text language` | `Default (Disc channel 1)` / `System locale` / `en`, `ja`, `de`, `fr`, `es`, `it`, `zh`, `ko` | `Default (Disc channel 1)` |
 | **Input / Playback** | `Edited Master playback` | On / Off | Off |
 | **Tagging (XML Metabase)** | `Editable tags (XML metabase)` | On / Off | On |
 | **Tagging (XML Metabase)** | `Store tags with ISO (.xml alongside image)` | On / Off (requires `Editable tags`) | Off |
 | **Tagging (XML Metabase)** | `Linked 2CH/MCH tags` | On / Off (requires `Editable tags`) | On |
 
-Changes to **Preferable area** and **Edited Master playback** track durations take effect on the next library scan or reload.
+Use **Restore Defaults** to reset all dialog controls to their defaults. Changes to **Preferable area**, **Text language**, and **Edited Master playback** track durations take effect on the next library scan or reload.
 
 ### XML Metabase Storage
 
@@ -188,15 +191,15 @@ The plugin uses the `foo_input_sacd` XML metabase schema (`<root><store id="<MD5
 
 - **Unencrypted `.iso` images:** The plugin reads raw Scarletbook sectors without decryption and rejects encrypted SACD images.
 - **`.iso` scope:** The plugin registers `.iso`; fooyin's built-in FFmpeg input handles standalone `.dsf` and `.dff` files.
-- **PCM output:** fooyin's audio engine outputs PCM, so the plugin converts DSD to 32-bit float PCM with no native DSD or DoP passthrough.
+- **PCM output:** fooyin's audio engine outputs PCM, so the plugin converts DSD to 32-bit or 64-bit float PCM with no native DSD or DoP passthrough.
 - **FFmpeg DST decoder requirement:** Systems shipping `ffmpeg-free` (such as Fedora without RPM Fusion) omit the DST decoder and fail on DST-compressed SACD areas.
 - **fooyin `0.16.x` `.iso` writability check:** The plugin writes tags and covers to external XML files without touching `.iso` images, yet fooyin `0.16.x`'s `AudioLoader::writeTrackMetadata` and `AudioLoader::writeTrackCover` open the `.iso` in `QIODevice::ReadWrite` mode before calling the plugin. Make read-only `.iso` files writable (`chmod 644`) before editing tags or covers; reading existing XML files works on read-only images.
-- **fooyin `0.16.x` multi-subsong rescan:** Remove and re-add the folder (or reload the library) after changing **Preferable area** or **Edited Master playback** on a scanned `.iso`. fooyin `0.16.x`'s `Track::uniqueFilepath()` omits the subsong index for non-CUE/non-chapter multi-subsong files, so in-place rescans miss those changes.
+- **fooyin `0.16.x` multi-subsong rescan:** Remove and re-add the folder (or reload the library) after changing **Preferable area**, **Text language**, or **Edited Master playback** on a scanned `.iso`. fooyin `0.16.x`'s `Track::uniqueFilepath()` omits the subsong index for non-CUE/non-chapter multi-subsong files, so in-place rescans miss those changes.
 - **fooyin `0.16.x` editing during playback:** fooyin keys deferred metadata writes for a playing file by file path instead of subsong, so editing multiple tracks in the playing `.iso` discards earlier edits and flushes the last one after playback stops. Pause or stop playback before bulk-editing tags on a playing `.iso`.
 
 ## Development & Testing
 
-Configure with testing enabled (the default in `CMakeLists.txt`) and run all 8 CTest targets (`generate_fixtures`, `sacd_core_unit`, `sacd_core_2048`, `sacd_core_2064_psn_and_md5`, `sacd_core_dst_raw`, `sacd_core_multisector_text`, `sacd_backend_full`, `sacd_metabase`):
+Configure with testing enabled (the default in `CMakeLists.txt`) and run all 10 CTest targets (`generate_fixtures`, `sacd_core_unit`, `sacd_core_2048`, `sacd_core_2064_psn_and_md5`, `sacd_core_dst_raw`, `sacd_core_multisector_text`, `sacd_core_multisector_text_de`, `sacd_core_multisector_text_fallback`, `sacd_backend_full`, `sacd_metabase`):
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON

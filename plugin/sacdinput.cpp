@@ -307,7 +307,7 @@ bool SacdReader::init(const AudioSource& source)
     }
 
     QString error;
-    if(!readSacdDisc(source.device, m_disc, &error)) {
+    if(!readSacdDisc(source.device, m_disc, &error, resolvedSacdTextLanguage())) {
         qCDebug(SACD_DEC) << "Failed to read SACD image:" << error;
         return false;
     }

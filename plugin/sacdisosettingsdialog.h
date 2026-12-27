@@ -51,6 +51,7 @@ private:
     QComboBox* m_lfe;
     QCheckBox* m_logOverloads;
     QComboBox* m_areas;
+    QComboBox* m_textLanguage;
     QCheckBox* m_editedMaster;
     QCheckBox* m_editableTags;
     QCheckBox* m_storeTagsWithIso;

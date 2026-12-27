@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Multi-language Scarletbook text parsing across Master TOC `SACDText` sectors `1..8` and multiple Area TOC `SACDTTxt` blocks with per-channel character-set decoding, per-field fallback across channels, and a **Text language** setting (`Default (Disc channel 1)`, `System locale`, or ISO 639-1 language code).
+- Configurable ultrasonic low-pass filter (**Ultrasonic filter**: `Off`, `50 kHz`, `40 kHz`, `30 kHz`), including 1:1 352.8 kHz filtering via `libswresample`.
+- Selectable 64-bit float PCM output (**Output format**: `32-bit float` / `64-bit float`).
+- **Restore Defaults** button in the **SACD ISO Settings** dialog.
+- Area TOC `sample_frequency` validation rejecting unsupported non-DSD64 sample frequency codes with a warning instead of mis-decoding them as DSD64.
+- Regression test coverage for multi-language text selection and per-field fallback, `sample_frequency` validation, ultrasonic LPF, 64-bit float PCM output, `readAudio()`/`takeWarnings()`/`abortToken()`, and metabase synchronization/caching.
+
+### Changed
+
+- Upgraded `SacdDecoder` to the fooyin `0.16` `AudioDecoder` API (`readAudio()`, `takeWarnings()`, and cooperative cancellation via `abortToken()`).
+- Synchronized XML metabase file operations per path, cached parsed XML per `SacdReader` instance, and deduplicated subsong resolution via `resolveSacdSubsong()`.
+- Wired Scarletbook `area.copyright` as a fallback for `COPYRIGHT` and appended track `extraMessage` to track comments.
+
 ## [0.2.0] - 2026-12-13
 
 ### Added

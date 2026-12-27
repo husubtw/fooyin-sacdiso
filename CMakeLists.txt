@@ -174,6 +174,34 @@ if(BUILD_TESTING)
     set_tests_properties(sacd_core_multisector_text PROPERTIES FIXTURES_REQUIRED sacd_all_fixtures)
 
     add_test(
+        NAME sacd_core_multisector_text_de
+        COMMAND $<TARGET_FILE:test_sacd_core> "${SACD_TEST_FIXTURE_DIR}/multisector.iso"
+                --metadata-only
+                --lang de
+                --expect-title "Alt Alpha tone"
+                --expect-title "Alt Bravo tone"
+                --expect-title "Alt Surround tone"
+                --expect-performer "Alt Test Ensemble"
+                --expect-performer "Alt Test Ensemble"
+                --expect-performer "Alt Test Ensemble"
+    )
+    set_tests_properties(sacd_core_multisector_text_de PROPERTIES FIXTURES_REQUIRED sacd_all_fixtures)
+
+    add_test(
+        NAME sacd_core_multisector_text_fallback
+        COMMAND $<TARGET_FILE:test_sacd_core> "${SACD_TEST_FIXTURE_DIR}/multisector.iso"
+                --metadata-only
+                --lang fr
+                --expect-title "Alpha tone"
+                --expect-title "Bravo tone"
+                --expect-title "Surround tone"
+                --expect-performer "Test Ensemble"
+                --expect-performer "Test Ensemble"
+                --expect-performer "Test Ensemble"
+    )
+    set_tests_properties(sacd_core_multisector_text_fallback PROPERTIES FIXTURES_REQUIRED sacd_all_fixtures)
+
+    add_test(
         NAME sacd_backend_full
         COMMAND $<TARGET_FILE:test_backend> "${SACD_TEST_FIXTURE_DIR}/basic_2048.iso"
                 --psn "${SACD_TEST_FIXTURE_DIR}/basic_2064.iso"

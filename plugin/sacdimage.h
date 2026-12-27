@@ -157,7 +157,7 @@ bool readSacdSectors(QIODevice* device, uint32_t lsn, uint32_t count, QByteArray
 bool isSacdImage(QIODevice* device);
 
 //! Parses the master TOC, area TOCs, track lists, ISRC/genre lists and text.
-bool readSacdDisc(QIODevice* device, SacdDisc& disc, QString* error = nullptr);
+bool readSacdDisc(QIODevice* device, SacdDisc& disc, QString* error = nullptr, const QString& preferredLanguage = {});
 
 //! Maps a flat subsong index (stereo area first) to an area/track pair.
 bool resolveSacdSubsong(const SacdDisc& disc, int subsong, int& areaIndex, int& trackIndex);

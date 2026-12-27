@@ -48,6 +48,7 @@ SacdIsoSettingsDialog::SacdIsoSettingsDialog(QWidget* parent)
     , m_lfe{new QComboBox(this)}
     , m_logOverloads{new QCheckBox(tr("Log overloads"), this)}
     , m_areas{new QComboBox(this)}
+    , m_textLanguage{new QComboBox(this)}
     , m_editedMaster{new QCheckBox(tr("Edited Master playback"), this)}
     , m_editableTags{new QCheckBox(tr("Editable tags (XML metabase)"), this)}
     , m_storeTagsWithIso{new QCheckBox(tr("Store tags with ISO (.xml alongside image)"), this)}
@@ -119,9 +120,22 @@ SacdIsoSettingsDialog::SacdIsoSettingsDialog(QWidget* parent)
     m_areas->addItem(tr("Stereo only"), static_cast<int>(AreaSelection::StereoOnly));
     m_areas->addItem(tr("Multichannel only"), static_cast<int>(AreaSelection::MultichannelOnly));
 
+    m_textLanguage->addItem(tr("Default (Disc channel 1)"), u""_s);
+    m_textLanguage->addItem(tr("System locale"), u"auto"_s);
+    m_textLanguage->addItem(tr("English (en)"), u"en"_s);
+    m_textLanguage->addItem(tr("Japanese (ja)"), u"ja"_s);
+    m_textLanguage->addItem(tr("German (de)"), u"de"_s);
+    m_textLanguage->addItem(tr("French (fr)"), u"fr"_s);
+    m_textLanguage->addItem(tr("Spanish (es)"), u"es"_s);
+    m_textLanguage->addItem(tr("Italian (it)"), u"it"_s);
+    m_textLanguage->addItem(tr("Chinese (zh)"), u"zh"_s);
+    m_textLanguage->addItem(tr("Korean (ko)"), u"ko"_s);
+
     row = 0;
     inputLayout->addWidget(new QLabel(tr("Preferable area") + u":"_s, this), row, 0);
     inputLayout->addWidget(m_areas, row++, 1);
+    inputLayout->addWidget(new QLabel(tr("Text language") + u":"_s, this), row, 0);
+    inputLayout->addWidget(m_textLanguage, row++, 1);
     inputLayout->addWidget(m_editedMaster, row++, 0, 1, 2);
     inputLayout->setColumnStretch(1, 1);
 
@@ -130,9 +144,9 @@ SacdIsoSettingsDialog::SacdIsoSettingsDialog(QWidget* parent)
     auto* taggingLayout = new QVBoxLayout(taggingGroup);
 
     auto* noteLabel = new QLabel(
-        tr("Area selection and Edited Master durations apply on the next library scan/reload. Tag and cover edits are "
-           "stored in external XML files without modifying the .iso, but fooyin requires the .iso file to be writable "
-           "to allow tag or cover writes."),
+        tr("Area selection, text language, and Edited Master durations apply on the next library scan/reload. Tag and "
+           "cover edits are stored in external XML files without modifying the .iso, but fooyin requires the .iso file "
+           "to be writable to allow tag or cover writes."),
         this);
     noteLabel->setWordWrap(true);
 
@@ -157,6 +171,13 @@ SacdIsoSettingsDialog::SacdIsoSettingsDialog(QWidget* parent)
     m_lfe->setCurrentIndex(std::max(0, m_lfe->findData(sacdLfeDb())));
     m_logOverloads->setChecked(sacdLogOverloads());
     m_areas->setCurrentIndex(std::max(0, m_areas->findData(static_cast<int>(areaSelection()))));
+    const QString textLang = sacdTextLanguage();
+    int textLangIndex      = m_textLanguage->findData(textLang);
+    if(textLangIndex < 0 && !textLang.isEmpty()) {
+        m_textLanguage->addItem(textLang, textLang);
+        textLangIndex = m_textLanguage->count() - 1;
+    }
+    m_textLanguage->setCurrentIndex(std::max(0, textLangIndex));
     m_editedMaster->setChecked(sacdEditedMaster());
     m_editableTags->setChecked(sacdEditableTags());
     m_storeTagsWithIso->setChecked(sacdStoreTagsWithIso());
@@ -174,6 +195,7 @@ void SacdIsoSettingsDialog::restoreDefaults()
     m_lfe->setCurrentIndex(std::max(0, m_lfe->findData(0.0)));
     m_logOverloads->setChecked(false);
     m_areas->setCurrentIndex(std::max(0, m_areas->findData(static_cast<int>(AreaSelection::Both))));
+    m_textLanguage->setCurrentIndex(std::max(0, m_textLanguage->findData(u""_s)));
     m_editedMaster->setChecked(false);
     m_editableTags->setChecked(true);
     m_storeTagsWithIso->setChecked(false);
@@ -198,6 +220,7 @@ void SacdIsoSettingsDialog::accept()
     m_settings.setValue(QLatin1String{SettingSacdLfeDb}, m_lfe->currentData().toDouble());
     m_settings.setValue(QLatin1String{SettingSacdLogOverloads}, m_logOverloads->isChecked());
     m_settings.setValue(QLatin1String{SettingAreaSelection}, m_areas->currentData().toInt());
+    m_settings.setValue(QLatin1String{SettingSacdTextLanguage}, m_textLanguage->currentData().toString());
     m_settings.setValue(QLatin1String{SettingSacdEditedMaster}, m_editedMaster->isChecked());
     m_settings.setValue(QLatin1String{SettingEditableTags}, m_editableTags->isChecked());
     m_settings.setValue(QLatin1String{SettingStoreTagsWithIso}, m_storeTagsWithIso->isChecked());
