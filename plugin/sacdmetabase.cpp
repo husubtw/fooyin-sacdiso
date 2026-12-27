@@ -28,6 +28,7 @@
 #include <utils/fypaths.h>
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -40,6 +41,8 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -106,22 +109,67 @@ int albumArtIdForCover(Track::Cover cover)
     return 0;
 }
 
-bool resolveSubsongInDisc(const SacdDisc& disc, int subsong, int& areaIndex, int& trackIndex)
+// Normalize non-existent paths consistently by canonicalizing the deepest existing ancestor.
+QString normalizeLockKey(const QString& path)
 {
-    if(subsong < 0) {
-        return false;
+    const QString abs = QDir::cleanPath(QFileInfo{path}.absoluteFilePath());
+    if(abs.isEmpty()) {
+        return {};
     }
-    int remaining = subsong;
-    for(size_t a = 0; a < disc.areas.size(); ++a) {
-        const int count = static_cast<int>(disc.areas[a].tracks.size());
-        if(remaining < count) {
-            areaIndex  = static_cast<int>(a);
-            trackIndex = remaining;
-            return true;
+
+    QString probe = abs;
+    QStringList tail;
+    while(!probe.isEmpty()) {
+        const QString canonical = QFileInfo{probe}.canonicalFilePath();
+        if(!canonical.isEmpty()) {
+            if(tail.isEmpty()) {
+                return QDir::cleanPath(canonical);
+            }
+            std::reverse(tail.begin(), tail.end());
+            return QDir::cleanPath(canonical + u'/' + tail.join(u'/'));
         }
-        remaining -= count;
+        const QFileInfo fi{probe};
+        const QString parent = QDir::cleanPath(fi.path());
+        const QString name   = fi.fileName();
+        if(parent == probe || name.isEmpty()) {
+            break;
+        }
+        tail.push_back(name);
+        probe = parent;
     }
-    return false;
+
+    return abs;
+}
+
+struct PathLock
+{
+    // Declaration order ensures `lock` unlocks before `mutex` is released.
+    std::shared_ptr<std::mutex> mutex;
+    std::unique_lock<std::mutex> lock;
+};
+
+PathLock lockPath(const QString& path)
+{
+    static std::mutex tableMutex;
+    static std::map<QString, std::weak_ptr<std::mutex>> table;
+
+    const QString key = normalizeLockKey(path);
+    std::shared_ptr<std::mutex> mtx;
+    {
+        std::lock_guard guard{tableMutex};
+        auto& weak = table[key];
+        mtx        = weak.lock();
+        if(!mtx) {
+            mtx  = std::make_shared<std::mutex>();
+            weak = mtx;
+            if(table.size() > 64) {
+                std::erase_if(table, [](const auto& kv) { return kv.second.expired(); });
+            }
+        }
+    }
+
+    std::unique_lock lock{*mtx};
+    return {.mutex = std::move(mtx), .lock = std::move(lock)};
 }
 
 QString decodeXmlNewlines(QString value)
@@ -543,7 +591,7 @@ void buildStandardMeta(const Track& track, const SacdDisc& disc, int subsong, st
     // so they do not reappear from the Scarletbook TOC on the next reload.
     int areaIndex{0};
     int trackIndex{0};
-    if(!resolveSubsongInDisc(disc, subsong, areaIndex, trackIndex)) {
+    if(!resolveSacdSubsong(disc, subsong, areaIndex, trackIndex)) {
         return;
     }
 
@@ -642,6 +690,119 @@ void applyTrackUpdate(MetabaseDoc& doc, const SacdDisc& disc, int trackId, int s
 }
 } // namespace
 
+struct SacdMetabaseCache::State
+{
+    bool valid{false};
+    QString resolvedPath;
+    QString md5Upper;
+    qint64 mtimeMs{0};
+    qint64 fileSize{-1};
+    bool storeTagsWithIso{false};
+    bool linkedTags{true};
+    bool hasTracks{false};
+    bool hasCovers{false};
+    MetabaseDoc doc;
+    uint64_t parseCount{0};
+
+    void clear()
+    {
+        valid = false;
+        resolvedPath.clear();
+        md5Upper.clear();
+        mtimeMs   = 0;
+        fileSize  = -1;
+        hasTracks = false;
+        hasCovers = false;
+        doc       = {};
+    }
+
+    static const MetabaseDoc* loadForRead(const QString& path, const QString& md5Upper,
+                                          const SacdMetabaseOptions& options, bool needTracks, bool needCovers,
+                                          State* st, MetabaseDoc& localDoc)
+    {
+        const QFileInfo info{path};
+        if(path.isEmpty() || !info.exists()) {
+            if(st) {
+                st->clear();
+            }
+            return nullptr;
+        }
+
+        if(!st) {
+            if(!parseXmlFile(path, md5Upper, localDoc, needTracks, needCovers) || !localDoc.storeMatched) {
+                return nullptr;
+            }
+            return &localDoc;
+        }
+
+        const qint64 mtimeMs = info.lastModified().toMSecsSinceEpoch();
+        const qint64 size    = info.size();
+        const bool keyMatch  = st->valid && st->resolvedPath == path && st->md5Upper == md5Upper
+                            && st->mtimeMs == mtimeMs && st->fileSize == size
+                            && st->storeTagsWithIso == options.storeTagsWithIso
+                            && st->linkedTags == options.linkedTags;
+
+        if(keyMatch && (!needTracks || st->hasTracks) && (!needCovers || st->hasCovers)) {
+            return &st->doc;
+        }
+
+        if(keyMatch) {
+            const bool loadTracks = needTracks && !st->hasTracks;
+            const bool loadCovers = needCovers && !st->hasCovers;
+            MetabaseDoc delta;
+            if(!parseXmlFile(path, md5Upper, delta, loadTracks, loadCovers) || !delta.storeMatched) {
+                st->clear();
+                return nullptr;
+            }
+            ++st->parseCount;
+            if(loadTracks) {
+                st->doc.tracks = std::move(delta.tracks);
+                st->hasTracks  = true;
+            }
+            if(loadCovers) {
+                st->doc.albumArtBase64 = std::move(delta.albumArtBase64);
+                st->hasCovers          = true;
+            }
+            return &st->doc;
+        }
+
+        MetabaseDoc fresh;
+        if(!parseXmlFile(path, md5Upper, fresh, needTracks, needCovers) || !fresh.storeMatched) {
+            st->clear();
+            return nullptr;
+        }
+
+        st->valid            = true;
+        st->resolvedPath     = path;
+        st->md5Upper         = md5Upper;
+        st->mtimeMs          = mtimeMs;
+        st->fileSize         = size;
+        st->storeTagsWithIso = options.storeTagsWithIso;
+        st->linkedTags       = options.linkedTags;
+        st->hasTracks        = needTracks;
+        st->hasCovers        = needCovers;
+        st->doc              = std::move(fresh);
+        ++st->parseCount;
+        return &st->doc;
+    }
+};
+
+SacdMetabaseCache::SacdMetabaseCache()
+    : m_state{std::make_unique<State>()}
+{ }
+
+SacdMetabaseCache::~SacdMetabaseCache() = default;
+
+void SacdMetabaseCache::clear()
+{
+    m_state->clear();
+}
+
+uint64_t SacdMetabaseCache::parseCount() const
+{
+    return m_state->parseCount;
+}
+
 SacdMetabase::SacdMetabase(const SacdDisc& disc, QString isoFilePath, SacdMetabaseOptions options)
     : m_disc{disc}
     , m_isoFilePath{std::move(isoFilePath)}
@@ -700,16 +861,11 @@ QString SacdMetabase::xmlFilePath() const
     return profileXmlFilePath();
 }
 
-QString SacdMetabase::resolvePathWithMigration(bool forWrite) const
+QString SacdMetabase::resolvePathWithMigrationLocked(const QString& targetPath, bool forWrite) const
 {
-    const QString targetPath = xmlFilePath();
-    if(targetPath.isEmpty()) {
-        return {};
-    }
-
-    if(m_options.storeTagsWithIso) {
+    if(m_options.storeTagsWithIso && !QFileInfo::exists(targetPath)) {
         const QString profilePath = profileXmlFilePath();
-        if(!QFileInfo::exists(targetPath) && !profilePath.isEmpty() && QFileInfo::exists(profilePath)) {
+        if(!profilePath.isEmpty() && QFileInfo::exists(profilePath)) {
             if(!atomicCopyFile(profilePath, targetPath)) {
                 qCWarning(SACD_MB) << "Failed to migrate SACD metabase from" << profilePath << "to" << targetPath;
                 return forWrite ? QString{} : profilePath;
@@ -720,21 +876,31 @@ QString SacdMetabase::resolvePathWithMigration(bool forWrite) const
     return targetPath;
 }
 
-bool SacdMetabase::readTrack(Track& track) const
+bool SacdMetabase::readTrack(Track& track, SacdMetabaseCache* cache) const
 {
-    const QString path = resolvePathWithMigration(false);
-    if(path.isEmpty() || !QFileInfo::exists(path)) {
+    const QString targetPath = xmlFilePath();
+    if(targetPath.isEmpty()) {
+        if(cache) {
+            cache->clear();
+        }
         return false;
     }
 
-    MetabaseDoc doc;
-    if(!parseXmlFile(path, m_disc.md5Hex, doc, true, false) || !doc.storeMatched) {
+    MetabaseDoc localDoc;
+    const MetabaseDoc* docPtr{nullptr};
+    {
+        const auto lock    = lockPath(targetPath);
+        const QString path = resolvePathWithMigrationLocked(targetPath, false);
+        docPtr = SacdMetabaseCache::State::loadForRead(path, m_disc.md5Hex.toUpper(), m_options, true, false,
+                                                       cache ? cache->m_state.get() : nullptr, localDoc);
+    }
+    if(!docPtr) {
         return false;
     }
 
     const int trackId = xmlTrackIdForSubsong(track.subsong());
-    const auto it     = doc.tracks.find(trackId);
-    if(it == doc.tracks.end()) {
+    const auto it     = docPtr->tracks.find(trackId);
+    if(it == docPtr->tracks.end()) {
         return true;
     }
 
@@ -874,21 +1040,31 @@ bool SacdMetabase::readTrack(Track& track) const
     return true;
 }
 
-QByteArray SacdMetabase::readCover(Track::Cover cover) const
+QByteArray SacdMetabase::readCover(Track::Cover cover, SacdMetabaseCache* cache) const
 {
-    const QString path = resolvePathWithMigration(false);
-    if(path.isEmpty() || !QFileInfo::exists(path)) {
+    const QString targetPath = xmlFilePath();
+    if(targetPath.isEmpty()) {
+        if(cache) {
+            cache->clear();
+        }
         return {};
     }
 
-    MetabaseDoc doc;
-    if(!parseXmlFile(path, m_disc.md5Hex, doc, false, true) || !doc.storeMatched) {
+    MetabaseDoc localDoc;
+    const MetabaseDoc* docPtr{nullptr};
+    {
+        const auto lock    = lockPath(targetPath);
+        const QString path = resolvePathWithMigrationLocked(targetPath, false);
+        docPtr = SacdMetabaseCache::State::loadForRead(path, m_disc.md5Hex.toUpper(), m_options, false, true,
+                                                       cache ? cache->m_state.get() : nullptr, localDoc);
+    }
+    if(!docPtr) {
         return {};
     }
 
     const int artId = albumArtIdForCover(cover);
-    const auto it   = doc.albumArtBase64.find(artId);
-    if(it == doc.albumArtBase64.end()) {
+    const auto it   = docPtr->albumArtBase64.find(artId);
+    if(it == docPtr->albumArtBase64.end()) {
         return {};
     }
     return QByteArray::fromBase64(it->second.toLatin1());
@@ -900,9 +1076,15 @@ bool SacdMetabase::writeTrack(const Track& track, AudioReader::WriteOptions opti
         return true;
     }
 
-    const QString path = resolvePathWithMigration(true);
-    const int trackId  = xmlTrackIdForSubsong(track.subsong());
-    if(path.isEmpty() || trackId <= 0) {
+    const QString targetPath = xmlFilePath();
+    const int trackId        = xmlTrackIdForSubsong(track.subsong());
+    if(targetPath.isEmpty() || trackId <= 0) {
+        return false;
+    }
+
+    const auto lock    = lockPath(targetPath);
+    const QString path = resolvePathWithMigrationLocked(targetPath, true);
+    if(path.isEmpty()) {
         return false;
     }
 
@@ -924,7 +1106,13 @@ bool SacdMetabase::writeTrack(const Track& track, AudioReader::WriteOptions opti
 
 bool SacdMetabase::writeCovers(const TrackCovers& covers) const
 {
-    const QString path = resolvePathWithMigration(true);
+    const QString targetPath = xmlFilePath();
+    if(targetPath.isEmpty()) {
+        return false;
+    }
+
+    const auto lock    = lockPath(targetPath);
+    const QString path = resolvePathWithMigrationLocked(targetPath, true);
     if(path.isEmpty()) {
         return false;
     }

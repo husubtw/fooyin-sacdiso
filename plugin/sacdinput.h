@@ -21,6 +21,7 @@
 #pragma once
 
 #include "sacdimage.h"
+#include "sacdmetabase.h"
 #include "sacdisosettings.h"
 
 #include <core/engine/audioinput.h>
@@ -35,9 +36,6 @@ struct AVPacket;
 struct SwrContext;
 
 namespace Fooyin::SacdIso {
-//! Maps a flat subsong index (stereo area first) to an area/track pair.
-bool resolveSacdSubsong(const SacdDisc& disc, int subsong, int& areaIndex, int& trackIndex);
-
 //! Returns whether `areaIndex` is exposed under `selection`, falling back to the available area if needed.
 bool sacdAreaSelected(const SacdDisc& disc, int areaIndex, AreaSelection selection);
 
@@ -60,6 +58,7 @@ public:
 private:
     SacdDisc m_disc;
     AreaSelection m_areaSelection{AreaSelection::Both};
+    SacdMetabaseCache m_metabaseCache;
 };
 
 class SacdDecoder : public AudioDecoder

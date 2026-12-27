@@ -8,14 +8,18 @@
 #include <core/constants.h>
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDebug>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QTemporaryDir>
 
+#include <atomic>
 #include <cmath>
 #include <optional>
+#include <thread>
+#include <vector>
 
 using namespace Fooyin;
 using namespace Fooyin::SacdIso;
@@ -850,6 +854,452 @@ void testSacdReaderRoundTrip(const QString& fixtureIsoPath)
     settings.setValue(QLatin1String{SettingEditableTags}, true);
     settings.setValue(QLatin1String{SettingStoreTagsWithIso}, false);
 }
+
+void testConcurrentWritesNoLostUpdates()
+{
+    QTemporaryDir dir;
+    CHECK(dir.isValid(), "temp dir valid");
+
+    constexpr int TrackCount = 8;
+    const SacdDisc disc      = makeTwoAreaDisc(TrackCount, 0, u"2233445566778899AABBCCDDEEFF0011"_s);
+    const QString isoPath    = dir.filePath(u"Concurrent.iso"_s);
+
+    SacdMetabaseOptions opts;
+    opts.metabaseDirOverride = dir.filePath(u"sacd_metabase"_s);
+    opts.linkedTags          = false;
+
+    const QByteArray frontData = QByteArrayLiteral("CONCURRENT_FRONT_COVER");
+    const QByteArray backData  = QByteArrayLiteral("CONCURRENT_BACK_COVER");
+
+    constexpr int TotalThreads = TrackCount + 4; // 8 track writers + 2 cover writers + 2 readers
+    std::atomic<int> ready{0};
+    std::atomic<bool> go{false};
+    std::atomic<int> writeErrors{0};
+
+    auto waitForStart = [&]() {
+        ready.fetch_add(1, std::memory_order_acq_rel);
+        while(!go.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+    };
+
+    std::vector<std::thread> threads;
+    threads.reserve(TotalThreads);
+
+    for(int i = 0; i < TrackCount; ++i) {
+        threads.emplace_back([&, i]() {
+            const SacdMetabase mb{disc, isoPath, opts};
+            Track t{isoPath, i};
+            t.setTitle(u"Concurrent Track %1"_s.arg(i + 1));
+            t.setRGTrackGain(-1.0F - static_cast<float>(i));
+            t.addExtraTag(u"WORKER"_s, u"W%1"_s.arg(i + 1));
+
+            waitForStart();
+            if(!mb.writeTrack(t, AudioReader::Metadata)) {
+                writeErrors.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+    }
+
+    threads.emplace_back([&]() {
+        const SacdMetabase mb{disc, isoPath, opts};
+        TrackCovers c;
+        c[Track::Cover::Front] = {.mimeType = u"image/png"_s, .data = frontData};
+        waitForStart();
+        if(!mb.writeCovers(c)) {
+            writeErrors.fetch_add(1, std::memory_order_relaxed);
+        }
+    });
+
+    threads.emplace_back([&]() {
+        const SacdMetabase mb{disc, isoPath, opts};
+        TrackCovers c;
+        c[Track::Cover::Back] = {.mimeType = u"image/png"_s, .data = backData};
+        waitForStart();
+        if(!mb.writeCovers(c)) {
+            writeErrors.fetch_add(1, std::memory_order_relaxed);
+        }
+    });
+
+    for(int r = 0; r < 2; ++r) {
+        threads.emplace_back([&, r]() {
+            const SacdMetabase mb{disc, isoPath, opts};
+            waitForStart();
+            for(int iter = 0; iter < 8; ++iter) {
+                Track t{isoPath, (r + iter) % TrackCount};
+                (void)mb.readTrack(t);
+                (void)mb.readCover(Track::Cover::Front);
+            }
+        });
+    }
+
+    while(ready.load(std::memory_order_acquire) < TotalThreads) {
+        std::this_thread::yield();
+    }
+    go.store(true, std::memory_order_release);
+
+    for(auto& th : threads) {
+        th.join();
+    }
+
+    CHECK(writeErrors.load() == 0, "all concurrent writeTrack/writeCovers calls succeeded");
+
+    const SacdMetabase verifyMb{disc, isoPath, opts};
+    for(int i = 0; i < TrackCount; ++i) {
+        Track t{isoPath, i};
+        CHECK(verifyMb.readTrack(t), "readTrack succeeds after concurrent writes");
+        CHECK(t.title() == u"Concurrent Track %1"_s.arg(i + 1), "no lost track title update");
+        CHECK(t.hasTrackGain() && std::abs(t.rgTrackGain() - (-1.0F - static_cast<float>(i))) < 0.01F,
+              "no lost ReplayGain update");
+        CHECK(t.extraTag(u"WORKER"_s) == (QStringList{u"W%1"_s.arg(i + 1)}), "no lost extra tag update");
+    }
+
+    CHECK(verifyMb.readCover(Track::Cover::Front) == frontData, "no lost Front cover update");
+    CHECK(verifyMb.readCover(Track::Cover::Back) == backData, "no lost Back cover update");
+}
+
+void testConcurrentMigrationDoesNotClobberSidecar()
+{
+    QTemporaryDir dir;
+    CHECK(dir.isValid(), "temp dir valid");
+
+    const SacdDisc disc = makeTwoAreaDisc(2, 0, u"33445566778899AABBCCDDEEFF001122"_s);
+
+    // 1. Race first-time migration (reader vs writer) across multiple iterations.
+    for(int iter = 0; iter < 20; ++iter) {
+        const QString subDir  = dir.filePath(u"iter_%1"_s.arg(iter));
+        const QString mbDir   = subDir + u"/metabase"_s;
+        const QString isoPath = subDir + u"/Album.iso"_s;
+        const QString sidecar = subDir + u"/Album.xml"_s;
+        CHECK(QDir().mkpath(subDir), "create iteration dir");
+
+        SacdMetabaseOptions profileOpts;
+        profileOpts.metabaseDirOverride = mbDir;
+        profileOpts.storeTagsWithIso    = false;
+        const SacdMetabase mbProfile{disc, isoPath, profileOpts};
+
+        Track p0{isoPath, 0};
+        p0.setTitle(u"Stale Profile Title"_s);
+        CHECK(mbProfile.writeTrack(p0, AudioReader::Metadata), "seed profile track 0");
+        Track p1{isoPath, 1};
+        p1.setTitle(u"Profile Track 2"_s);
+        CHECK(mbProfile.writeTrack(p1, AudioReader::Metadata), "seed profile track 1");
+        CHECK(!QFileInfo::exists(sidecar), "sidecar absent before migration race");
+
+        SacdMetabaseOptions sidecarOpts;
+        sidecarOpts.metabaseDirOverride = mbDir;
+        sidecarOpts.storeTagsWithIso    = true;
+
+        constexpr int ReaderThreads = 4;
+        constexpr int TotalThreads  = ReaderThreads + 1;
+        std::atomic<int> ready{0};
+        std::atomic<bool> go{false};
+        std::atomic<int> writeErrors{0};
+
+        auto waitForStart = [&]() {
+            ready.fetch_add(1, std::memory_order_acq_rel);
+            while(!go.load(std::memory_order_acquire)) {
+                std::this_thread::yield();
+            }
+        };
+
+        std::vector<std::thread> threads;
+        threads.reserve(TotalThreads);
+
+        threads.emplace_back([&]() {
+            const SacdMetabase mb{disc, isoPath, sidecarOpts};
+            Track fresh{isoPath, 0};
+            fresh.setTitle(u"Fresh Sidecar Title"_s);
+            waitForStart();
+            if(!mb.writeTrack(fresh, AudioReader::Metadata)) {
+                writeErrors.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+
+        for(int r = 0; r < ReaderThreads; ++r) {
+            threads.emplace_back([&]() {
+                const SacdMetabase mb{disc, isoPath, sidecarOpts};
+                waitForStart();
+                for(int k = 0; k < 5; ++k) {
+                    Track t{isoPath, 0};
+                    (void)mb.readTrack(t);
+                    (void)mb.readCover(Track::Cover::Front);
+                }
+            });
+        }
+
+        while(ready.load(std::memory_order_acquire) < TotalThreads) {
+            std::this_thread::yield();
+        }
+        go.store(true, std::memory_order_release);
+
+        for(auto& th : threads) {
+            th.join();
+        }
+
+        CHECK(writeErrors.load() == 0, "migration race writer succeeded");
+        CHECK(QFileInfo::exists(sidecar), "sidecar exists after migration race");
+
+        const SacdMetabase verifySidecar{disc, isoPath, sidecarOpts};
+        Track check0{isoPath, 0};
+        CHECK(verifySidecar.readTrack(check0), "read sidecar track 0");
+        CHECK(check0.title() == "Fresh Sidecar Title"_L1, "fresh sidecar write never clobbered by stale profile");
+
+        Track check1{isoPath, 1};
+        CHECK(verifySidecar.readTrack(check1), "read sidecar track 1");
+        CHECK(check1.title() == "Profile Track 2"_L1, "other profile track migrated cleanly");
+
+        Track checkProf{isoPath, 0};
+        CHECK(mbProfile.readTrack(checkProf) && checkProf.title() == "Stale Profile Title"_L1,
+              "profile XML left untouched");
+    }
+
+    // 2. Existing sidecar must never be clobbered by stale profile XML under concurrent reads/writes.
+    const QString existDir = dir.filePath(u"existing"_s);
+    const QString mbDir    = existDir + u"/metabase"_s;
+    const QString isoPath  = existDir + u"/Existing.iso"_s;
+    CHECK(QDir().mkpath(existDir), "create existing sidecar dir");
+
+    SacdMetabaseOptions profOpts;
+    profOpts.metabaseDirOverride = mbDir;
+    profOpts.storeTagsWithIso    = false;
+    const SacdMetabase mbProf{disc, isoPath, profOpts};
+    Track stale{isoPath, 0};
+    stale.setTitle(u"Stale Profile"_s);
+    CHECK(mbProf.writeTrack(stale, AudioReader::Metadata), "seed stale profile");
+
+    SacdMetabaseOptions sideOpts;
+    sideOpts.metabaseDirOverride = mbDir;
+    sideOpts.storeTagsWithIso    = true;
+    const SacdMetabase mbSide{disc, isoPath, sideOpts};
+    Track existing{isoPath, 0};
+    existing.setTitle(u"Existing Sidecar"_s);
+    CHECK(mbSide.writeTrack(existing, AudioReader::Metadata), "seed existing sidecar");
+
+    std::atomic<bool> go{false};
+    std::atomic<int> ready{0};
+    std::atomic<int> writeErrors{0};
+    std::vector<std::thread> threads;
+    for(int i = 0; i < 4; ++i) {
+        threads.emplace_back([&, i]() {
+            const SacdMetabase mb{disc, isoPath, sideOpts};
+            ready.fetch_add(1, std::memory_order_acq_rel);
+            while(!go.load(std::memory_order_acquire)) {
+                std::this_thread::yield();
+            }
+            if(i == 0) {
+                Track t1{isoPath, 1};
+                t1.setTitle(u"Sidecar Track 2"_s);
+                if(!mb.writeTrack(t1, AudioReader::Metadata)) {
+                    writeErrors.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+            else {
+                for(int k = 0; k < 5; ++k) {
+                    Track t0{isoPath, 0};
+                    (void)mb.readTrack(t0);
+                }
+            }
+        });
+    }
+    while(ready.load(std::memory_order_acquire) < 4) {
+        std::this_thread::yield();
+    }
+    go.store(true, std::memory_order_release);
+    for(auto& th : threads) {
+        th.join();
+    }
+
+    CHECK(writeErrors.load() == 0, "existing sidecar concurrent write succeeded");
+    Track verify0{isoPath, 0};
+    Track verify1{isoPath, 1};
+    CHECK(mbSide.readTrack(verify0) && verify0.title() == "Existing Sidecar"_L1, "existing sidecar not clobbered");
+    CHECK(mbSide.readTrack(verify1) && verify1.title() == "Sidecar Track 2"_L1, "sidecar track 2 updated");
+}
+
+void testMetabaseCacheBehavior()
+{
+    QTemporaryDir dir;
+    CHECK(dir.isValid(), "temp dir valid");
+
+    const SacdDisc disc   = makeTwoAreaDisc(3, 0, u"445566778899AABBCCDDEEFF00112233"_s);
+    const QString isoPath = dir.filePath(u"Cached.iso"_s);
+
+    SacdMetabaseOptions opts;
+    opts.metabaseDirOverride = dir.filePath(u"sacd_metabase"_s);
+    opts.storeTagsWithIso    = true;
+    opts.linkedTags          = true;
+
+    const SacdMetabase mb{disc, isoPath, opts};
+
+    for(int i = 0; i < 3; ++i) {
+        Track t{isoPath, i};
+        t.setTitle(u"Cached Track %1"_s.arg(i + 1));
+        CHECK(mb.writeTrack(t, AudioReader::Metadata), "seed cached track");
+    }
+
+    const QByteArray frontImg = QByteArrayLiteral("CACHE_FRONT_IMG");
+    const QByteArray backImg  = QByteArrayLiteral("CACHE_BACK_IMG");
+    TrackCovers covers;
+    covers[Track::Cover::Front] = {.mimeType = u"image/png"_s, .data = frontImg};
+    covers[Track::Cover::Back]  = {.mimeType = u"image/png"_s, .data = backImg};
+    CHECK(mb.writeCovers(covers), "seed cached covers");
+
+    SacdMetabaseCache cache;
+
+    // 1. Sequential readTrack calls across 3 subsongs parse XML exactly once (tracks-only).
+    for(int i = 0; i < 3; ++i) {
+        Track t{isoPath, i};
+        CHECK(mb.readTrack(t, &cache), "cached readTrack succeeds");
+        CHECK(t.title() == u"Cached Track %1"_s.arg(i + 1), "cached track title matches");
+    }
+    CHECK(cache.parseCount() == 1, "3 sequential readTrack calls perform exactly 1 XML parse");
+
+    // 2. readCover upgrades tracks-only cache with covers cleanly (parseCount == 2).
+    CHECK(mb.readCover(Track::Cover::Front, &cache) == frontImg, "readCover works after tracks-only cached read");
+    CHECK(cache.parseCount() == 2, "readCover upgrades tracks-only cache in 1 additional parse");
+
+    // 3. Subsequent readCover and readTrack both hit the upgraded cache (no re-parse).
+    CHECK(mb.readCover(Track::Cover::Back, &cache) == backImg, "second readCover hits upgraded cache");
+    Track tAgain{isoPath, 1};
+    CHECK(mb.readTrack(tAgain, &cache) && tAgain.title() == "Cached Track 2"_L1,
+          "readTrack still hits cache after cover upgrade");
+    CHECK(cache.parseCount() == 2, "no re-parse for subsequent cached readCover/readTrack");
+
+    // 4. External XML modification changing size invalidates cache immediately.
+    const QString xmlPath = mb.xmlFilePath();
+    {
+        QFile f{xmlPath};
+        CHECK(f.open(QIODevice::ReadOnly), "read xml for size-change edit");
+        QString txt = QString::fromUtf8(f.readAll());
+        f.close();
+        txt.replace(u"Cached Track 1"_s, u"Externally Modified Track 1"_s);
+        CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate), "write size-changed xml");
+        f.write(txt.toUtf8());
+    }
+    Track afterSizeEdit{isoPath, 0};
+    CHECK(mb.readTrack(afterSizeEdit, &cache), "readTrack after external size change");
+    CHECK(afterSizeEdit.title() == "Externally Modified Track 1"_L1, "external size change reflected immediately");
+    CHECK(cache.parseCount() == 3, "external size change triggered re-parse");
+
+    // 5. External XML modification keeping the exact same size but advancing mtime invalidates cache immediately.
+    {
+        const QDateTime oldMtime = QFileInfo{xmlPath}.lastModified();
+        QFile f{xmlPath};
+        CHECK(f.open(QIODevice::ReadOnly), "read xml for mtime-only edit");
+        QString txt = QString::fromUtf8(f.readAll());
+        f.close();
+        txt.replace(u"Cached Track 2"_s, u"MtimeB Track 2"_s); // exact same length (14 chars)
+        CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate), "write same-size xml");
+        f.write(txt.toUtf8());
+        CHECK(f.flush(), "flush same-size xml");
+        CHECK(f.setFileTime(oldMtime.addSecs(2), QFileDevice::FileModificationTime), "bump xml mtime");
+    }
+    Track afterMtimeEdit{isoPath, 1};
+    CHECK(mb.readTrack(afterMtimeEdit, &cache), "readTrack after same-size mtime change");
+    CHECK(afterMtimeEdit.title() == "MtimeB Track 2"_L1, "mtime change reflected immediately");
+    CHECK(cache.parseCount() == 4, "mtime change triggered re-parse");
+
+    // 6. Changing options (linkedTags) misses cache cleanly.
+    SacdMetabaseOptions altOpts = opts;
+    altOpts.linkedTags          = !opts.linkedTags;
+    const SacdMetabase mbAlt{disc, isoPath, altOpts};
+    Track afterOptChange{isoPath, 2};
+    CHECK(mbAlt.readTrack(afterOptChange, &cache) && afterOptChange.title() == "Cached Track 3"_L1,
+          "readTrack after option change");
+    CHECK(cache.parseCount() == 5, "option change invalidated cache");
+}
+
+void testSacdReaderCache(const QString& fixtureIsoPath)
+{
+    CHECK(!fixtureIsoPath.isEmpty() && QFileInfo::exists(fixtureIsoPath), "fixture ISO exists");
+
+    QTemporaryDir dir;
+    CHECK(dir.isValid(), "temp dir valid");
+
+    const QString isoCopy = dir.filePath(u"CacheTest.iso"_s);
+    const QString xmlPath = dir.filePath(u"CacheTest.xml"_s);
+    CHECK(QFile::copy(fixtureIsoPath, isoCopy), "copy fixture ISO");
+
+    FySettings settings;
+    settings.setValue(QLatin1String{SettingAreaSelection}, static_cast<int>(AreaSelection::Both));
+    settings.setValue(QLatin1String{SettingEditableTags}, true);
+    settings.setValue(QLatin1String{SettingStoreTagsWithIso}, true);
+    settings.setValue(QLatin1String{SettingLinkedTags}, false);
+
+    QFile isoFile{isoCopy};
+    CHECK(isoFile.open(QIODevice::ReadOnly), "open copied ISO");
+
+    AudioSource src;
+    src.filepath = isoCopy;
+    src.device   = &isoFile;
+
+    SacdReader reader;
+    CHECK(reader.init(src), "SacdReader::init succeeds");
+    CHECK(reader.subsongCount() == 3, "fixture has 3 subsongs");
+
+    // Seed all 3 subsongs and a Front cover.
+    const QStringList initialTitles{u"Sub0_AAA"_s, u"Sub1_AAA"_s, u"Sub2_AAA"_s};
+    for(int i = 0; i < 3; ++i) {
+        Track t{isoCopy, i};
+        t.setTitle(initialTitles[i]);
+        CHECK(reader.writeTrack(src, t, AudioReader::Metadata), "seed subsong title");
+    }
+    const QByteArray coverA = QByteArrayLiteral("COVER_AAA");
+    TrackCovers seedCovers;
+    seedCovers[Track::Cover::Front] = {.mimeType = u"image/png"_s, .data = coverA};
+    CHECK(reader.writeCover(src, Track{isoCopy, 0}, seedCovers, AudioReader::Metadata), "seed Front cover");
+
+    // Re-init resets cache; sequential readTrack across all 3 subsongs returns accurate tags.
+    CHECK(reader.init(src), "SacdReader::init resets cache");
+    for(int i = 0; i < 3; ++i) {
+        Track t{isoCopy, i};
+        CHECK(reader.readTrack(src, t), "cached SacdReader::readTrack succeeds");
+        CHECK(t.title() == initialTitles[i], "sequential readTrack returns accurate tag");
+    }
+
+    // readCover works cleanly immediately after tracks-only cached readTrack calls.
+    CHECK(reader.readCover(src, Track{isoCopy, 0}, Track::Cover::Front) == coverA,
+          "SacdReader::readCover succeeds after tracks-only cached reads");
+
+    // writeTrack invalidates cache immediately (even for a same-length title within the same millisecond).
+    Track updated0{isoCopy, 0};
+    updated0.setTitle(u"Sub0_BBB"_s);
+    CHECK(reader.writeTrack(src, updated0, AudioReader::Metadata), "writeTrack same-length update");
+
+    Track verify0{isoCopy, 0};
+    CHECK(reader.readTrack(src, verify0), "readTrack after writeTrack");
+    CHECK(verify0.title() == "Sub0_BBB"_L1, "writeTrack invalidated SacdReader cache immediately");
+
+    // writeCover invalidates cache immediately (even for a same-length cover within the same millisecond).
+    const QByteArray coverB = QByteArrayLiteral("COVER_BBB");
+    TrackCovers modCovers;
+    modCovers[Track::Cover::Front] = {.mimeType = u"image/png"_s, .data = coverB};
+    CHECK(reader.writeCover(src, verify0, modCovers, AudioReader::Metadata), "writeCover same-length update");
+    CHECK(reader.readCover(src, verify0, Track::Cover::Front) == coverB,
+          "writeCover invalidated SacdReader cache immediately");
+
+    // External XML modification invalidates cache immediately.
+    CHECK(QFileInfo::exists(xmlPath), "sidecar XML exists");
+    {
+        QFile f{xmlPath};
+        CHECK(f.open(QIODevice::ReadOnly), "read sidecar XML for external edit");
+        QString txt = QString::fromUtf8(f.readAll());
+        f.close();
+        txt.replace(u"Sub1_AAA"_s, u"Sub1_EXTERNAL_MODIFIED"_s);
+        CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate), "write externally modified sidecar XML");
+        f.write(txt.toUtf8());
+    }
+
+    Track verify1{isoCopy, 1};
+    CHECK(reader.readTrack(src, verify1), "readTrack after external XML edit");
+    CHECK(verify1.title() == "Sub1_EXTERNAL_MODIFIED"_L1,
+          "external XML modification invalidated SacdReader cache immediately");
+
+    // Restore default settings.
+    settings.setValue(QLatin1String{SettingStoreTagsWithIso}, false);
+    settings.setValue(QLatin1String{SettingLinkedTags}, true);
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -877,8 +1327,12 @@ int main(int argc, char** argv)
     testStoreTagsWithIsoOneWayCopy();
     testSafetyGuardsAndStatClearing();
     testRatingInterop();
+    testConcurrentWritesNoLostUpdates();
+    testConcurrentMigrationDoesNotClobberSidecar();
+    testMetabaseCacheBehavior();
     if(!fixtureIso.isEmpty()) {
         testSacdReaderRoundTrip(fixtureIso);
+        testSacdReaderCache(fixtureIso);
     }
 
     if(g_failures > 0) {

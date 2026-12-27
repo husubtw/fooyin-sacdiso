@@ -543,6 +543,26 @@ int SacdDisc::totalTracks() const
     return total;
 }
 
+bool resolveSacdSubsong(const SacdDisc& disc, int subsong, int& areaIndex, int& trackIndex)
+{
+    if(subsong < 0) {
+        return false;
+    }
+
+    int remaining = subsong;
+    for(size_t a = 0; a < disc.areas.size(); ++a) {
+        const int count = static_cast<int>(disc.areas[a].tracks.size());
+        if(remaining < count) {
+            areaIndex  = static_cast<int>(a);
+            trackIndex = remaining;
+            return true;
+        }
+        remaining -= count;
+    }
+
+    return false;
+}
+
 bool detectSacdSectorFormat(QIODevice* device, SacdSectorFormat& format)
 {
     if(!device || !device->isReadable() || device->isSequential()) {

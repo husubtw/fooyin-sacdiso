@@ -207,26 +207,6 @@ bool resolveTrackEndTimecode(QIODevice* device, const SacdDisc& disc, const Sacd
 }
 } // namespace
 
-bool resolveSacdSubsong(const SacdDisc& disc, int subsong, int& areaIndex, int& trackIndex)
-{
-    if(subsong < 0) {
-        return false;
-    }
-
-    int remaining = subsong;
-    for(size_t a = 0; a < disc.areas.size(); ++a) {
-        const int count = static_cast<int>(disc.areas[a].tracks.size());
-        if(remaining < count) {
-            areaIndex  = static_cast<int>(a);
-            trackIndex = remaining;
-            return true;
-        }
-        remaining -= count;
-    }
-
-    return false;
-}
-
 bool sacdAreaSelected(const SacdDisc& disc, int areaIndex, AreaSelection selection)
 {
     if(areaIndex < 0 || static_cast<size_t>(areaIndex) >= disc.areas.size()) {
@@ -272,6 +252,7 @@ bool SacdReader::canWriteMetaData() const
 
 bool SacdReader::init(const AudioSource& source)
 {
+    m_metabaseCache.clear();
     if(!source.device) {
         return false;
     }
@@ -418,7 +399,7 @@ bool SacdReader::readTrack(const AudioSource& source, Track& track)
     }
 
     if(sacdEditableTags()) {
-        makeMetabase(m_disc, source, track).readTrack(track);
+        makeMetabase(m_disc, source, track).readTrack(track, &m_metabaseCache);
     }
 
     return true;
@@ -430,7 +411,7 @@ QByteArray SacdReader::readCover(const AudioSource& source, const Track& track, 
         return {};
     }
 
-    return makeMetabase(m_disc, source, track).readCover(cover);
+    return makeMetabase(m_disc, source, track).readCover(cover, &m_metabaseCache);
 }
 
 bool SacdReader::writeTrack(const AudioSource& source, const Track& track, WriteOptions options)
@@ -445,7 +426,9 @@ bool SacdReader::writeTrack(const AudioSource& source, const Track& track, Write
         return false;
     }
 
-    return makeMetabase(m_disc, source, track).writeTrack(track, options);
+    const bool ok = makeMetabase(m_disc, source, track).writeTrack(track, options);
+    m_metabaseCache.clear();
+    return ok;
 }
 
 bool SacdReader::writeCover(const AudioSource& source, const Track& track, const TrackCovers& covers,
@@ -455,7 +438,9 @@ bool SacdReader::writeCover(const AudioSource& source, const Track& track, const
         return false;
     }
 
-    return makeMetabase(m_disc, source, track).writeCovers(covers);
+    const bool ok = makeMetabase(m_disc, source, track).writeCovers(covers);
+    m_metabaseCache.clear();
+    return ok;
 }
 
 SacdDecoder::SacdDecoder() = default;

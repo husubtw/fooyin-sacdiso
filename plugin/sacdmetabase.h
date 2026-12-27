@@ -31,12 +31,35 @@
 #include <QByteArray>
 #include <QString>
 
+#include <cstdint>
+#include <memory>
+
 namespace Fooyin::SacdIso {
 struct SacdMetabaseOptions
 {
     bool storeTagsWithIso{false};
     bool linkedTags{true};
     QString metabaseDirOverride;
+};
+
+class SacdMetabaseCache
+{
+public:
+    SacdMetabaseCache();
+    ~SacdMetabaseCache();
+
+    SacdMetabaseCache(const SacdMetabaseCache&)            = delete;
+    SacdMetabaseCache& operator=(const SacdMetabaseCache&) = delete;
+    SacdMetabaseCache(SacdMetabaseCache&&)                 = delete;
+    SacdMetabaseCache& operator=(SacdMetabaseCache&&)      = delete;
+
+    void clear();
+    [[nodiscard]] uint64_t parseCount() const;
+
+private:
+    friend class SacdMetabase;
+    struct State;
+    std::unique_ptr<State> m_state;
 };
 
 class SacdMetabase
@@ -49,13 +72,13 @@ public:
     [[nodiscard]] QString profileXmlFilePath() const;
     [[nodiscard]] QString xmlFilePath() const;
 
-    bool readTrack(Track& track) const;
-    [[nodiscard]] QByteArray readCover(Track::Cover cover) const;
+    bool readTrack(Track& track, SacdMetabaseCache* cache = nullptr) const;
+    [[nodiscard]] QByteArray readCover(Track::Cover cover, SacdMetabaseCache* cache = nullptr) const;
     bool writeTrack(const Track& track, AudioReader::WriteOptions options) const;
     bool writeCovers(const TrackCovers& covers) const;
 
 private:
-    [[nodiscard]] QString resolvePathWithMigration(bool forWrite) const;
+    [[nodiscard]] QString resolvePathWithMigrationLocked(const QString& targetPath, bool forWrite) const;
 
     const SacdDisc& m_disc;
     QString m_isoFilePath;
