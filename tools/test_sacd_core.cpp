@@ -139,9 +139,25 @@ int runUnitTests()
     at[88] = 'e';
     at[89] = 'n';
     at[90] = 2;
+    writeBe16(at + 146, 0x100); // area.copyright
+    const char areaCopy[] = "Area Copyright 2026";
+    std::memcpy(at + 0x100, areaCopy, sizeof(areaCopy));
 
-    // Sector 1: SACDTTxt (minimal)
-    std::memcpy(at + 1 * SacdSectorSize, "SACDTTxt", 8);
+    // Sector 1: SACDTTxt (track 0 message + extraMessage)
+    uint8_t* ttxt = at + 1 * SacdSectorSize;
+    std::memcpy(ttxt, "SACDTTxt", 8);
+    writeBe16(ttxt + 8, 0x200);
+    ttxt[0x200] = 2; // 2 items: message (0x06) + extraMessage (0x07)
+    size_t off  = 0x204;
+    ttxt[off++] = 0x06;
+    ttxt[off++] = 0x00;
+    const char trkMsg[] = "Track Msg";
+    std::memcpy(ttxt + off, trkMsg, sizeof(trkMsg));
+    off += sizeof(trkMsg);
+    ttxt[off++] = 0x07;
+    ttxt[off++] = 0x00;
+    const char trkExtra[] = "Track Extra";
+    std::memcpy(ttxt + off, trkExtra, sizeof(trkExtra));
 
     // Sectors 2-3: SACD_IGL (4096 bytes)
     uint8_t* igl = at + 2 * SacdSectorSize;
@@ -222,8 +238,11 @@ int runUnitTests()
     if(disc.areas.size() == 1) {
         const auto& a = disc.areas[0];
         check(a.loudspeakerConfig == 4, "loudspeakerConfig lower 5 bits (0x04 -> 4)");
+        check(a.copyright == QStringLiteral("Area Copyright 2026"), "area.copyright parsed");
         check(a.tracks.size() == 176, "176 tracks parsed");
         if(a.tracks.size() == 176) {
+            check(a.tracks[0].message == QStringLiteral("Track Msg"), "track 0 message parsed");
+            check(a.tracks[0].extraMessage == QStringLiteral("Track Extra"), "track 0 extraMessage parsed");
             check(a.tracks[0].isrc == QStringLiteral("JPZZZ2600001"), "track 0 ISRC");
             check(a.tracks[0].genre == QStringLiteral("Rock Music"), "track 0 SACD_IGL genre");
             check(a.tracks[1].isrc.isEmpty(), "track 1 all-NUL ISRC is empty");
@@ -358,7 +377,7 @@ int main(int argc, char** argv)
     qsizetype trackIndex = 0;
     for(const auto& a : disc.areas) {
         qInfo() << "area multich" << a.multichannel << "ch" << a.channelCount << "ls" << a.loudspeakerConfig << "fmt"
-                << int(a.frameFormat) << "start" << a.areaStartLsn << "end" << a.areaEndLsn << a.description << "tracks"
+                << int(a.frameFormat) << "start" << a.areaStartLsn << "end" << a.areaEndLsn << "tracks"
                 << a.tracks.size();
         for(const auto& t : a.tracks) {
             qInfo() << "  track" << t.number << t.title << t.performer << "isrc" << t.isrc << "genre" << t.genre

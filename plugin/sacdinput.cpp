@@ -44,6 +44,7 @@ extern "C"
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <utility>
 
 #if defined(SACDISO_HAVE_FFMPEG_DSD_FMT)
 #define SACDISO_USE_FFMPEG_DSD_FMT SACDISO_HAVE_FFMPEG_DSD_FMT
@@ -321,8 +322,14 @@ bool SacdReader::readTrack(const AudioSource& source, Track& track)
     if(!info.composer.isEmpty()) {
         track.setComposers({info.composer});
     }
-    if(!info.message.isEmpty()) {
+    if(!info.message.isEmpty() && !info.extraMessage.isEmpty() && info.extraMessage != info.message) {
+        track.setComment(info.message + u'\n' + info.extraMessage);
+    }
+    else if(!info.message.isEmpty()) {
         track.setComment(info.message);
+    }
+    else if(!info.extraMessage.isEmpty()) {
+        track.setComment(info.extraMessage);
     }
     if(m_disc.year > 0) {
         track.setYear(m_disc.year);
@@ -360,6 +367,9 @@ bool SacdReader::readTrack(const AudioSource& source, Track& track)
     }
     else if(!m_disc.discCopyright.isEmpty()) {
         track.addExtraTag(u"COPYRIGHT"_s, m_disc.discCopyright);
+    }
+    else if(!area.copyright.isEmpty()) {
+        track.addExtraTag(u"COPYRIGHT"_s, area.copyright);
     }
 
     // Duration
@@ -497,6 +507,8 @@ bool SacdDecoder::openCodec(bool dst)
     if(m_useRawDsdSwr && ctx->sample_fmt != AV_SAMPLE_FMT_DSD) {
         m_useRawDsdSwr = false;
         if(m_swr && !createResampler()) {
+            m_error = u"Failed to reconfigure SACD resampler after codec fallback"_s;
+            qCWarning(SACD_DEC).noquote() << m_error;
             avcodec_free_context(&ctx);
             return false;
         }
@@ -676,7 +688,9 @@ std::optional<AudioFormat> SacdDecoder::init(const AudioSource& source, const Tr
     m_bytesRead       = 0;
     m_framesRead      = 0;
     m_decodeErrors    = 0;
-    m_eof             = false;
+    m_warnings.clear();
+    m_error.clear();
+    m_eof = false;
     m_pending.clear();
     m_pendingPos = 0;
 
@@ -705,14 +719,26 @@ void SacdDecoder::stop()
     m_converted.clear();
     m_pending.clear();
     m_pendingPos = 0;
-    m_device     = nullptr;
-    m_eof        = true;
+    m_warnings.clear();
+    m_error.clear();
+    m_device = nullptr;
+    m_eof    = true;
 }
 
 void SacdDecoder::restartAt(uint32_t targetTimecode, double frameFraction, uint64_t posMs)
 {
-    const uint32_t lsn
-        = SacdFrameReader::findLsn(m_device, m_trackStartLsn, m_trackEndLsn, targetTimecode, m_disc.sectorFormat);
+    m_warnings.clear();
+    m_error.clear();
+    // m_overloadLogs and m_decodeErrors remain per-track rate limits across seeks.
+
+    const uint32_t lsn = SacdFrameReader::findLsn(m_device, m_trackStartLsn, m_trackEndLsn, targetTimecode,
+                                                  m_disc.sectorFormat, abortToken());
+    if(abortToken().stop_requested()) {
+        m_pending.clear();
+        m_pendingPos = 0;
+        m_eof        = true;
+        return;
+    }
 
     m_reader->reset(lsn, m_trackEndLsn);
     m_pending.clear();
@@ -725,7 +751,8 @@ void SacdDecoder::restartAt(uint32_t targetTimecode, double frameFraction, uint6
         }
     }
     if(!createResampler()) {
-        qCWarning(SACD_DEC) << "Failed to recreate SACD resampler during seek";
+        m_error = u"Failed to recreate SACD resampler during seek"_s;
+        qCWarning(SACD_DEC).noquote() << m_error;
         m_eof = true;
         return;
     }
@@ -758,6 +785,7 @@ void SacdDecoder::seek(uint64_t posMs)
     if(target64 >= static_cast<uint64_t>(m_endTimecode)) {
         m_pending.clear();
         m_pendingPos      = 0;
+        m_error.clear();
         m_eof             = true;
         m_baseMs          = posMs;
         m_deliveredFrames = 0;
@@ -954,11 +982,22 @@ bool SacdDecoder::produce()
                 const uint64_t frameOffset
                     = m_deliveredFrames + ((oldSize - m_pendingPos) / uCh) + peakF;
                 const uint64_t posMs = m_baseMs + (frameOffset * 1000ULL) / static_cast<uint64_t>(m_outRate);
-                qCWarning(SACD_DEC) << "SACD PCM overload at" << posMs << "ms ch" << peakCh << "peak" << peak;
+                const QString warning
+                    = u"SACD PCM overload at %1 ms (ch %2, peak %3)"_s.arg(posMs).arg(peakCh).arg(peak, 0, 'f', 3);
+                qCWarning(SACD_DEC).noquote() << warning;
+                m_warnings.push_back(warning);
             }
         }
 
         return true;
+    };
+
+    auto recordDecodeError = [this](uint32_t timecode) {
+        if(++m_decodeErrors <= 5) {
+            const QString warning = u"Failed to decode SACD frame at timecode %1"_s.arg(timecode);
+            qCWarning(SACD_DEC).noquote() << warning;
+            m_warnings.push_back(warning);
+        }
     };
 
     auto flushResampler = [this, &appendSamples]() {
@@ -969,7 +1008,8 @@ bool SacdDecoder::produce()
 
         const int est = swr_get_out_samples(m_swr, 0);
         if(est < 0) {
-            qCWarning(SACD_DEC) << "swr_get_out_samples failed during flush:" << est;
+            m_error = u"SACD resampler failed during flush (swr_get_out_samples: %1)"_s.arg(est);
+            qCWarning(SACD_DEC).noquote() << m_error;
             return;
         }
 
@@ -977,6 +1017,11 @@ bool SacdDecoder::produce()
         m_converted.resize(static_cast<size_t>(capacity) * static_cast<size_t>(m_channels));
         auto* outPtr = reinterpret_cast<uint8_t*>(m_converted.data());
         const int n  = swr_convert(m_swr, &outPtr, capacity, nullptr, 0);
+        if(n < 0) {
+            m_error = u"SACD resampler failed during flush (swr_convert: %1)"_s.arg(n);
+            qCWarning(SACD_DEC).noquote() << m_error;
+            return;
+        }
         if(n > 0) {
             appendSamples(m_converted.data(), static_cast<size_t>(n));
         }
@@ -985,7 +1030,18 @@ bool SacdDecoder::produce()
     SacdFrame frame;
 
     while(true) {
+        if(abortToken().stop_requested()) {
+            m_eof = true;
+            return false;
+        }
+
         if(!m_reader->next(frame)) {
+            if(m_reader->hasIoError()) {
+                m_error = u"Failed to read SACD audio sectors"_s;
+                qCWarning(SACD_DEC).noquote() << m_error;
+                m_eof = true;
+                return false;
+            }
             flushResampler();
             m_eof = true;
             return m_pendingPos < m_pending.size();
@@ -1011,7 +1067,8 @@ bool SacdDecoder::produce()
                                            int& dstFrames) -> bool {
             const int est = swr_get_out_samples(m_swr, inSamples);
             if(est < 0) {
-                qCWarning(SACD_DEC) << "swr_get_out_samples failed:" << est;
+                m_error = u"SACD resampler failed (swr_get_out_samples: %1)"_s.arg(est);
+                qCWarning(SACD_DEC).noquote() << m_error;
                 m_eof = true;
                 return false;
             }
@@ -1021,6 +1078,8 @@ bool SacdDecoder::produce()
             auto* outPtr = reinterpret_cast<uint8_t*>(m_converted.data());
             const int n  = swr_convert(m_swr, &outPtr, capacity, &inPtr, inSamples);
             if(n < 0) {
+                m_error = u"SACD resampler failed (swr_convert: %1)"_s.arg(n);
+                qCWarning(SACD_DEC).noquote() << m_error;
                 m_eof = true;
                 return false;
             }
@@ -1035,9 +1094,7 @@ bool SacdDecoder::produce()
             const bool decoded     = decodeFrameToDsd(frame, dsdData, dsdSamples);
             if(m_useRawDsdSwr) {
                 if(!decoded) {
-                    if(++m_decodeErrors <= 5) {
-                        qCWarning(SACD_DEC) << "Failed to decode frame at timecode" << frame.timecode;
-                    }
+                    recordDecodeError(frame.timecode);
                     dsdData    = m_dsdSilence.data();
                     dsdSamples = SacdBytesPerChannelDsd;
                 }
@@ -1048,10 +1105,12 @@ bool SacdDecoder::produce()
         }
 
         if(!m_useRawDsdSwr) {
+            if(!m_error.isEmpty()) {
+                m_eof = true;
+                return false;
+            }
             if(!decodeFrameToFloat(frame, m_native)) {
-                if(++m_decodeErrors <= 5) {
-                    qCWarning(SACD_DEC) << "Failed to decode frame at timecode" << frame.timecode;
-                }
+                recordDecodeError(frame.timecode);
                 m_native.assign(static_cast<size_t>(SacdSamplesPerFrame) * static_cast<size_t>(m_channels), 0.0F);
             }
 
@@ -1072,10 +1131,20 @@ bool SacdDecoder::produce()
     }
 }
 
-AudioBuffer SacdDecoder::readBuffer(size_t bytes)
+QStringList SacdDecoder::takeWarnings()
+{
+    return std::exchange(m_warnings, {});
+}
+
+AudioDecoder::ReadResult SacdDecoder::readAudio(size_t bytes)
 {
     if(!m_reader) {
-        return {};
+        return ReadResult::endOfStream();
+    }
+
+    if(abortToken().stop_requested()) {
+        m_eof = true;
+        return ReadResult::endOfStream();
     }
 
     const auto channels       = static_cast<size_t>(m_channels);
@@ -1083,13 +1152,25 @@ AudioBuffer SacdDecoder::readBuffer(size_t bytes)
 
     auto availableFrames = [&]() { return (m_pending.size() - m_pendingPos) / channels; };
 
-    while(availableFrames() < wantedFrames && !m_eof) {
+    while(availableFrames() < wantedFrames && !m_eof && m_error.isEmpty()) {
+        if(abortToken().stop_requested()) {
+            m_eof = true;
+            return ReadResult::endOfStream();
+        }
         produce();
+    }
+
+    if(abortToken().stop_requested()) {
+        m_eof = true;
+        return ReadResult::endOfStream();
     }
 
     const size_t frames = std::min(wantedFrames, availableFrames());
     if(frames == 0) {
-        return {};
+        if(!m_error.isEmpty()) {
+            return ReadResult::errorResult(m_error);
+        }
+        return ReadResult::endOfStream();
     }
 
     const uint64_t startMs = m_baseMs + (m_deliveredFrames * 1000) / static_cast<uint64_t>(m_outRate);
@@ -1110,7 +1191,16 @@ AudioBuffer SacdDecoder::readBuffer(size_t bytes)
         m_pendingPos = 0;
     }
 
-    return buffer;
+    return ReadResult::data(std::move(buffer));
+}
+
+AudioBuffer SacdDecoder::readBuffer(size_t bytes)
+{
+    auto result = readAudio(bytes);
+    if(result.status == ReadStatus::DecodedAudio) {
+        return std::move(result.buffer);
+    }
+    return {};
 }
 
 int SacdDecoder::bitrate() const

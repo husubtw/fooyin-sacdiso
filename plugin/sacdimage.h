@@ -30,6 +30,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <stop_token>
 #include <vector>
 
 namespace Fooyin::SacdIso {
@@ -100,7 +101,6 @@ struct SacdArea
     SacdFrameFormat frameFormat{SacdFrameFormat::Unknown};
     uint32_t areaStartLsn{0};
     uint32_t areaEndLsn{0};
-    QString description;
     QString copyright;
     std::vector<SacdTrack> tracks;
 
@@ -173,15 +173,19 @@ public:
     SacdFrameReader(QIODevice* device, int channelCount, SacdSectorFormat format = {});
 
     void reset(uint32_t startLsn, uint32_t endLsn);
-    //! Returns the next complete frame, or false when the sector range is exhausted.
+    //! Returns the next complete frame, or false when the sector range is exhausted or an I/O error occurs.
     bool next(SacdFrame& frame);
+    [[nodiscard]] bool hasIoError() const
+    {
+        return m_ioError;
+    }
 
     /*!
      * Finds the LSN of the last sector, inside [startLsn, endLsn), which begins a frame whose
      * timecode is <= targetTimecode. Falls back to startLsn.
      */
     static uint32_t findLsn(QIODevice* device, uint32_t startLsn, uint32_t endLsn, uint32_t targetTimecode,
-                            SacdSectorFormat format = {});
+                            SacdSectorFormat format = {}, const std::stop_token& stopToken = {});
     /*! Timecode (1/75s units) of the first frame starting at or after startLsn. */
     static bool firstTimecode(QIODevice* device, uint32_t startLsn, uint32_t endLsn, uint32_t& timecode,
                               SacdSectorFormat format = {});
@@ -212,5 +216,6 @@ private:
 
     std::deque<SacdFrame> m_ready;
     bool m_flushed{false};
+    bool m_ioError{false};
 };
 } // namespace Fooyin::SacdIso

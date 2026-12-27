@@ -70,10 +70,12 @@ public:
     [[nodiscard]] QStringList extensions() const override;
     [[nodiscard]] bool isSeekable() const override;
     [[nodiscard]] int bitrate() const override;
+    [[nodiscard]] QStringList takeWarnings() override;
 
     std::optional<AudioFormat> init(const AudioSource& source, const Track& track, DecoderOptions options) override;
     void stop() override;
     void seek(uint64_t pos) override;
+    ReadResult readAudio(size_t bytes) override;
     AudioBuffer readBuffer(size_t bytes) override;
 
 private:
@@ -132,5 +134,7 @@ private:
     uint64_t m_bytesRead{0};
     uint64_t m_framesRead{0};
     int m_decodeErrors{0};
+    QStringList m_warnings;
+    QString m_error;
 };
 } // namespace Fooyin::SacdIso

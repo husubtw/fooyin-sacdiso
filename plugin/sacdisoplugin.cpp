@@ -42,27 +42,16 @@ QString SacdIsoPlugin::inputName() const
     return u"Super Audio CD (SACD ISO)"_s;
 }
 
-namespace {
-// `priority` only exists in the development branch of fooyin; releases (e.g. 0.13.x) have no such field.
-template <typename Creator>
-void setPriority(Creator& creator, int priority)
-{
-    if constexpr(requires { creator.priority = priority; }) {
-        creator.priority = priority;
-    }
-}
-} // namespace
-
 InputCreator SacdIsoPlugin::inputCreator() const
 {
     InputCreator creator;
-    creator.decoder  = []() {
+    creator.decoder = []() {
         return std::make_unique<SacdDecoder>();
     };
     creator.reader = []() {
         return std::make_unique<SacdReader>();
     };
-    setPriority(creator, 100);
+    creator.priority = DefaultInputPriority;
     return creator;
 }
 

@@ -223,11 +223,7 @@ AreaToc parseAreaToc(const QByteArray& data)
     // The TOC identifier is authoritative: TWOCHTOC is the stereo area, MULCHTOC the multichannel one.
     area.multichannel = isMulCh;
 
-    const auto descOffset = be16(base + 144);
     const auto copyOffset = be16(base + 146);
-    if(descOffset > 0 && descOffset < SacdSectorSize) {
-        area.description = decodeText(base + descOffset, base + SacdSectorSize, charset);
-    }
     if(copyOffset > 0 && copyOffset < SacdSectorSize) {
         area.copyright = decodeText(base + copyOffset, base + SacdSectorSize, charset);
     }
@@ -756,6 +752,7 @@ void SacdFrameReader::reset(uint32_t startLsn, uint32_t endLsn)
     m_blockIndex   = 0;
     m_started      = false;
     m_flushed      = false;
+    m_ioError      = false;
     m_cur.clear();
     m_cur.reserve(static_cast<qsizetype>(std::max(m_channels, 1)) * SacdBytesPerChannelDsd + 1);
     m_ready.clear();
@@ -769,6 +766,7 @@ bool SacdFrameReader::fillBlock()
 
     const uint32_t count = std::min<uint32_t>(BlockSectors, m_endLsn - m_nextLsn);
     if(!readSacdSectors(m_device, m_nextLsn, count, m_block, m_sectorFormat)) {
+        m_ioError = true;
         return false;
     }
 
@@ -878,7 +876,9 @@ bool SacdFrameReader::next(SacdFrame& frame)
 
         if(m_blockIndex >= m_blockSectors) {
             if(!fillBlock()) {
-                finishFrame();
+                if(!m_ioError) {
+                    finishFrame();
+                }
                 m_flushed = true;
                 continue;
             }
@@ -933,7 +933,7 @@ bool SacdFrameReader::lastTimecode(QIODevice* device, uint32_t startLsn, uint32_
 }
 
 uint32_t SacdFrameReader::findLsn(QIODevice* device, uint32_t startLsn, uint32_t endLsn, uint32_t targetTimecode,
-                                  SacdSectorFormat format)
+                                  SacdSectorFormat format, const std::stop_token& stopToken)
 {
     if(endLsn <= startLsn) {
         return startLsn;
@@ -947,12 +947,18 @@ uint32_t SacdFrameReader::findLsn(QIODevice* device, uint32_t startLsn, uint32_t
     uint32_t best = startLsn;
 
     while(lo <= hi) {
+        if(stopToken.stop_requested()) {
+            return best;
+        }
         const int64_t mid      = lo + (hi - lo) / 2;
         const auto scanLimit   = std::min<int64_t>(hi + 1, mid + MaxForwardScan);
         uint32_t tc            = 0;
         int64_t found          = -1;
 
         for(int64_t probe = mid; probe < scanLimit; ++probe) {
+            if(stopToken.stop_requested()) {
+                return best;
+            }
             if(!readSacdSectors(device, static_cast<uint32_t>(probe), 1, sector, format)) {
                 break;
             }

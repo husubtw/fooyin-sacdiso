@@ -278,10 +278,15 @@ int main(int argc, char** argv)
         check(gScanNoRg > 0.44 && gScanNoRg < 0.56,
               QStringLiteral("NoSeeking bypasses +6dB (GainWithRg=false) got %1").arg(gScanNoRg));
 
+        const auto convOnly = decodeAll(f, 0, -1, AudioDecoder::ForConversion);
+        const double gConvOnly = goertzel(convOnly.pcm, 0, 2, 1000.0, convOnly.rate, 2000);
+        check(gConvOnly > 0.90 && gConvOnly < 1.06,
+              QStringLiteral("ForConversion keeps +6dB manual gain got %1").arg(gConvOnly));
+
         const auto conv = decodeAll(f, 0, -1, AudioDecoder::ForConversion | AudioDecoder::NoLooping);
         const double gConv = goertzel(conv.pcm, 0, 2, 1000.0, conv.rate, 2000);
         check(gConv > 0.90 && gConv < 1.06,
-              QStringLiteral("ForConversion keeps +6dB manual gain got %1").arg(gConv));
+              QStringLiteral("ForConversion|NoLooping keeps +6dB manual gain got %1").arg(gConv));
 
         s.setValue(QLatin1String{SettingSacdGainWithRg}, true);
         const auto scanForcedNoRg = decodeAll(f, 0, -1, AudioDecoder::NoSeeking);
@@ -300,6 +305,115 @@ int main(int argc, char** argv)
         s.setValue(QLatin1String{SettingSacdLogOverloads}, true);
         const auto hot = decodeAll(f, 0);
         check(hot.valid && !hot.pcm.empty(), QStringLiteral("Overload logging completes cleanly"));
+    }
+
+    // 4b. Fooyin 0.16 AudioDecoder API: readAudio(), readBuffer() parity, takeWarnings(), requestAbort(), and I/O Error
+    {
+        resetSettings();
+
+        // readAudio() -> DecodedAudio ... EndOfStream + exact sample parity with readBuffer()
+        const auto ref = decodeAll(f, 0);
+        SacdDecoder dec;
+        AudioSource src{f.fileName(), &f};
+        Track t(f.fileName(), 0);
+        f.seek(0);
+        check(dec.init(src, t, {}).has_value(), QStringLiteral("readAudio init"));
+
+        std::vector<float> audioPcm;
+        int decodedChunks = 0;
+        bool sawEos       = false;
+        bool sawError     = false;
+        while(true) {
+            const auto res = dec.readAudio(16384);
+            if(res.status == AudioDecoder::ReadStatus::DecodedAudio) {
+                check(res.buffer.isValid() && res.buffer.byteCount() > 0, QStringLiteral("readAudio DecodedAudio valid"));
+                const auto* p = reinterpret_cast<const float*>(res.buffer.data());
+                audioPcm.insert(audioPcm.end(), p, p + res.buffer.sampleCount());
+                ++decodedChunks;
+            }
+            else if(res.status == AudioDecoder::ReadStatus::EndOfStream) {
+                sawEos = true;
+                break;
+            }
+            else {
+                sawError = true;
+                break;
+            }
+        }
+        check(decodedChunks > 0 && sawEos && !sawError, QStringLiteral("readAudio yields DecodedAudio then EndOfStream"));
+        check(dec.readAudio(16384).status == AudioDecoder::ReadStatus::EndOfStream,
+              QStringLiteral("readAudio stays at EndOfStream after completion"));
+        check(audioPcm == ref.pcm, QStringLiteral("readAudio() and readBuffer() produce identical PCM"));
+        check(dec.takeWarnings().isEmpty(), QStringLiteral("no warnings on normal decode"));
+        dec.stop();
+
+        // takeWarnings() drains overload warnings when LogOverloads=true and +24 dB clips
+        FySettings s;
+        s.setValue(QLatin1String{SettingSacdGainDb}, 24.0);
+        s.setValue(QLatin1String{SettingSacdLogOverloads}, true);
+        f.seek(0);
+        check(dec.init(src, t, {}).has_value(), QStringLiteral("takeWarnings init"));
+        while(dec.readAudio(16384).status == AudioDecoder::ReadStatus::DecodedAudio) { }
+        const QStringList warnings = dec.takeWarnings();
+        check(!warnings.isEmpty() && warnings.size() <= 16,
+              QStringLiteral("takeWarnings returns rate-limited overload warnings (got %1)").arg(warnings.size()));
+        check(!warnings.isEmpty() && warnings.first().contains(QStringLiteral("overload"), Qt::CaseInsensitive),
+              QStringLiteral("takeWarnings message describes overload"));
+        check(dec.takeWarnings().isEmpty(), QStringLiteral("second takeWarnings() call returns empty"));
+        dec.stop();
+
+        // LogOverloads=false -> takeWarnings() stays empty even with +24 dB clipping
+        s.setValue(QLatin1String{SettingSacdLogOverloads}, false);
+        f.seek(0);
+        check(dec.init(src, t, {}).has_value(), QStringLiteral("takeWarnings disabled init"));
+        while(dec.readAudio(16384).status == AudioDecoder::ReadStatus::DecodedAudio) { }
+        check(dec.takeWarnings().isEmpty(), QStringLiteral("takeWarnings empty when LogOverloads=false"));
+        dec.stop();
+
+        // requestAbort() stops readAudio() promptly before full track completion without Error
+        resetSettings();
+        SacdDecoder abortDec;
+        f.seek(0);
+        check(abortDec.init(src, t, {}).has_value(), QStringLiteral("abort init"));
+        const auto firstChunk = abortDec.readAudio(4096);
+        check(firstChunk.status == AudioDecoder::ReadStatus::DecodedAudio, QStringLiteral("abort first readAudio decoded"));
+        abortDec.requestAbort();
+        const auto afterAbort = abortDec.readAudio(4096);
+        check(afterAbort.status == AudioDecoder::ReadStatus::EndOfStream && afterAbort.error.isEmpty(),
+              QStringLiteral("readAudio returns EndOfStream without error after requestAbort()"));
+        check(static_cast<size_t>(firstChunk.buffer.sampleCount()) < ref.pcm.size(),
+              QStringLiteral("requestAbort() stopped before decoding full track"));
+        abortDec.stop();
+
+        // Fatal sector read I/O failure surfaces as ReadStatus::Error (not EndOfStream)
+        class FailingReadBuffer : public QBuffer
+        {
+        public:
+            using QBuffer::QBuffer;
+            bool failReads{false};
+
+        protected:
+            qint64 readData(char* data, qint64 maxlen) override
+            {
+                if(failReads) {
+                    return -1;
+                }
+                return QBuffer::readData(data, maxlen);
+            }
+        };
+
+        f.seek(0);
+        QByteArray isoBytes = f.readAll();
+        FailingReadBuffer failBuf(&isoBytes);
+        check(failBuf.open(QIODevice::ReadOnly), QStringLiteral("open FailingReadBuffer"));
+        SacdDecoder errDec;
+        AudioSource failSrc{f.fileName(), &failBuf};
+        check(errDec.init(failSrc, t, {}).has_value(), QStringLiteral("FailingReadBuffer init"));
+        failBuf.failReads = true;
+        const auto errRes = errDec.readAudio(16384);
+        check(errRes.status == AudioDecoder::ReadStatus::Error && !errRes.error.isEmpty(),
+              QStringLiteral("sector read I/O failure returns ReadStatus::Error"));
+        errDec.stop();
     }
 
     // 5. Seeking: normal seek + extreme UINT64_MAX seek (no UB / wraparound)
@@ -547,6 +661,120 @@ int main(int argc, char** argv)
         // Frames 5..6 => 2 frames => 2 * 1000 / 75 = 26 ms (NOT 3 frames = 40 ms)
         check(t1.duration() == 26,
               QStringLiteral("EMaster shared-boundary track 1 duration == 26 ms, got %1 ms").arg(t1.duration()));
+    }
+
+    // 13. area.copyright third fallback + track.extraMessage COMMENT handling
+    {
+        resetSettings();
+
+        auto writeBe16 = [](uint8_t* p, uint16_t v) {
+            p[0] = static_cast<uint8_t>((v >> 8) & 0xFF);
+            p[1] = static_cast<uint8_t>(v & 0xFF);
+        };
+        auto writeBe32 = [](uint8_t* p, uint32_t v) {
+            p[0] = static_cast<uint8_t>((v >> 24) & 0xFF);
+            p[1] = static_cast<uint8_t>((v >> 16) & 0xFF);
+            p[2] = static_cast<uint8_t>((v >> 8) & 0xFF);
+            p[3] = static_cast<uint8_t>(v & 0xFF);
+        };
+
+        constexpr int TotalSectors = 545;
+        QByteArray img(TotalSectors * SacdSectorSize, '\0');
+        auto* base = reinterpret_cast<uint8_t*>(img.data());
+
+        // Master TOC at LSN 510 (no SACDText -> albumCopyright and discCopyright are empty)
+        uint8_t* m = base + SacdMasterTocLsn * SacdSectorSize;
+        std::memcpy(m, "SACDMTOC", 8);
+        m[8] = 1;
+        m[9] = 0x14;
+        writeBe32(m + 64, 520);
+        writeBe16(m + 84, 4); // hdr + SACDTTxt + SACDTRL1 + SACDTRL2
+
+        // Area TOC at LSN 520 with area.copyright at offset 0x100
+        uint8_t* at = base + 520 * SacdSectorSize;
+        std::memcpy(at, "TWOCHTOC", 8);
+        at[8] = 1;
+        at[9] = 0x14;
+        writeBe16(at + 10, 4);
+        at[20] = 4;
+        at[21] = 3;
+        at[32] = 2;
+        at[69] = 3; // 3 tracks
+        writeBe32(at + 72, 540);
+        writeBe32(at + 76, 542);
+        writeBe16(at + 146, 0x100);
+        const char areaCopy[] = "Area Copyright Fallback";
+        std::memcpy(at + 0x100, areaCopy, sizeof(areaCopy));
+
+        // SACDTTxt:
+        //   Track 0: extraMessage only
+        //   Track 1: distinct message + extraMessage -> joined with "\n"
+        //   Track 2: identical message + extraMessage -> deduplicated
+        uint8_t* ttxt = at + 1 * SacdSectorSize;
+        std::memcpy(ttxt, "SACDTTxt", 8);
+        auto writeItem = [](uint8_t* dst, size_t& off, uint8_t type, const char* text) {
+            dst[off++] = type;
+            dst[off++] = 0x00;
+            const size_t len = std::strlen(text) + 1;
+            std::memcpy(dst + off, text, len);
+            off += len;
+        };
+
+        size_t off = 0x100;
+        writeBe16(ttxt + 8 + 0, static_cast<uint16_t>(off));
+        ttxt[off] = 1;
+        off += 4;
+        writeItem(ttxt, off, 0x07, "Extra only");
+
+        writeBe16(ttxt + 8 + 2, static_cast<uint16_t>(off));
+        ttxt[off] = 2;
+        off += 4;
+        writeItem(ttxt, off, 0x06, "Main msg");
+        writeItem(ttxt, off, 0x07, "Extra msg");
+
+        writeBe16(ttxt + 8 + 4, static_cast<uint16_t>(off));
+        ttxt[off] = 2;
+        off += 4;
+        writeItem(ttxt, off, 0x06, "Same msg");
+        writeItem(ttxt, off, 0x07, "Same msg");
+
+        uint8_t* trl1 = at + 2 * SacdSectorSize;
+        std::memcpy(trl1, "SACDTRL1", 8);
+        for(int i = 0; i < 3; ++i) {
+            writeBe32(trl1 + 8 + i * 4, static_cast<uint32_t>(540 + i));
+            writeBe32(trl1 + 8 + 255 * 4 + i * 4, 1);
+        }
+
+        uint8_t* trl2 = at + 3 * SacdSectorSize;
+        std::memcpy(trl2, "SACDTRL2", 8);
+        for(int i = 0; i < 3; ++i) {
+            trl2[8 + i * 4 + 2]           = static_cast<uint8_t>(i * 10);
+            trl2[8 + 255 * 4 + i * 4 + 2] = 10;
+        }
+
+        QBuffer buf(&img);
+        check(buf.open(QIODevice::ReadOnly), QStringLiteral("open metadata fallback QBuffer"));
+
+        SacdReader rd;
+        AudioSource src{QStringLiteral("metadata_fallback.iso"), &buf};
+        check(rd.init(src), QStringLiteral("init metadata fallback reader"));
+
+        Track mt0(QStringLiteral("metadata_fallback.iso"), 0);
+        check(rd.readTrack(src, mt0), QStringLiteral("readTrack metadata fallback track 0"));
+        check(mt0.extraTag(QStringLiteral("COPYRIGHT")) == QStringList{QStringLiteral("Area Copyright Fallback")},
+              QStringLiteral("area.copyright used as third COPYRIGHT fallback"));
+        check(mt0.comment() == QStringLiteral("Extra only"),
+              QStringLiteral("extraMessage used when message is empty, got '%1'").arg(mt0.comment()));
+
+        Track mt1(QStringLiteral("metadata_fallback.iso"), 1);
+        check(rd.readTrack(src, mt1), QStringLiteral("readTrack metadata fallback track 1"));
+        check(mt1.comment() == QStringLiteral("Main msg\nExtra msg"),
+              QStringLiteral("distinct message + extraMessage joined with newline, got '%1'").arg(mt1.comment()));
+
+        Track mt2(QStringLiteral("metadata_fallback.iso"), 2);
+        check(rd.readTrack(src, mt2), QStringLiteral("readTrack metadata fallback track 2"));
+        check(mt2.comment() == QStringLiteral("Same msg"),
+              QStringLiteral("identical message + extraMessage not duplicated, got '%1'").arg(mt2.comment()));
     }
 
     if(errors == 0) {
