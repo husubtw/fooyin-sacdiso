@@ -515,7 +515,7 @@ bool SacdDecoder::isSeekable() const
 
 SacdDecoder::~SacdDecoder()
 {
-    stop();
+    cleanup();
 }
 
 bool SacdDecoder::openCodec(bool dst)
@@ -765,7 +765,7 @@ std::optional<AudioFormat> SacdDecoder::init(const AudioSource& source, const Tr
     return m_format;
 }
 
-void SacdDecoder::stop()
+void SacdDecoder::cleanup()
 {
     m_reader.reset();
     destroyResampler();
@@ -787,6 +787,11 @@ void SacdDecoder::stop()
     m_error.clear();
     m_device = nullptr;
     m_eof    = true;
+}
+
+void SacdDecoder::stop()
+{
+    cleanup();
 }
 
 void SacdDecoder::restartAt(uint32_t targetTimecode, double frameFraction, uint64_t posMs)

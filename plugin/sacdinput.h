@@ -61,11 +61,12 @@ private:
     SacdMetabaseCache m_metabaseCache;
 };
 
-class SacdDecoder : public AudioDecoder
+class SacdDecoder final : public AudioDecoder
 {
 public:
     SacdDecoder();
     ~SacdDecoder() override;
+    Q_DISABLE_COPY_MOVE(SacdDecoder)
 
     [[nodiscard]] QStringList extensions() const override;
     [[nodiscard]] bool isSeekable() const override;
@@ -79,6 +80,7 @@ public:
     AudioBuffer readBuffer(size_t bytes) override;
 
 private:
+    void cleanup();
     bool openCodec(bool dst);
     void closeCodecs();
     bool createResampler();

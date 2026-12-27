@@ -10,7 +10,7 @@ Scarletbook Super Audio CD (`.iso`) input plugin for [fooyin](https://github.com
 ## Features
 
 - Reads 2048-byte LSN and 2064-byte raw PSN Scarletbook SACD `.iso` images, exposing stereo and multichannel areas (falling back to the available area on single-area discs) and rejecting non-DSD64 area sample frequency codes.
-- Extracts disc and track metadata across all Scarletbook language channels (`SACDText` sectors 1..8 and multiple `SACDTTxt` blocks) with per-channel character-set decoding, configurable preferred language, and per-field fallback: album/disc title, artist, performer, composer, songwriter (`LYRICIST`), arranger (`ARRANGER`), comment (`message` and `extraMessage`), year/date, multi-disc numbers, catalogue number (`CATALOGNUMBER`), publisher (`LABEL`), copyright (`COPYRIGHT`, falling back to Area TOC copyright), Master TOC genres, per-track `SACD_IGL` genre and ISRC, and `SACD_AREA`.
+- Extracts disc and track metadata across Scarletbook language channels (`SACDText` sectors `1..8` and multiple `SACDTTxt` blocks) with per-channel charset decoding, configurable preferred language, and per-field fallback. Covers title, artist, performer, composer, `LYRICIST`, `ARRANGER`, comment (`message` and `extraMessage`), date, multi-disc numbers, `CATALOGNUMBER`, `LABEL`, `COPYRIGHT` (including Area TOC fallback), Master TOC and `SACD_IGL` genres, ISRC, and `SACD_AREA`.
 - Decodes DSD64 (`2822400 Hz`, 1-bit) and DST-compressed areas through FFmpeg (`libavcodec`, `libavutil`, `libswresample`) using the fooyin 0.16 `readAudio()` / `takeWarnings()` / `abortToken()` decoder API, selecting the single-resampler `AV_SAMPLE_FMT_DSD` path on `libavutil >= 61.7.100` and falling back to float PCM decode on `FFmpeg >= 5.1`.
 - Outputs 32-bit or 64-bit float PCM at 44.1, 48.0, 88.2, 96.0, 176.4, 192.0, 352.8, or 384.0 kHz (default `176.4 kHz`), with an optional ultrasonic low-pass filter (`Off`, `50`, `40`, or `30 kHz`) and Scarletbook `loudspeaker_config` (`0..6`) channel layouts (mono, stereo, 3.0, quad, 3.1, 5.0, 5.1).
 - Supports timecode-based seeking, manual gain (`-24.0` to `+24.0 dB`) with ReplayGain and offline-scan bypass, LFE adjustment (`-10 / 0 / +10 dB`), rate-limited overload logging (up to 16 warnings per track), and Edited Master playback.
@@ -80,7 +80,7 @@ install -Dm755 build/plugin/fyplugin_sacdiso.so ~/.local/lib/fooyin/plugins/fypl
 
 ### Ubuntu 24.04 (fooyin SDK)
 
-Download and extract the fooyin `0.16.0` Linux x64 SDK tarball; builds against the `0.16.0` SDK (`org.fooyin.fooyin.plugin/2`) target fooyin `0.16.x`. Install build dependencies and pass `-DCMAKE_PREFIX_PATH` (this assumes the fooyin `.deb` runtime libraries are present; see [.github/workflows/ci.yml](.github/workflows/ci.yml) for the full headless package list):
+Download and extract the fooyin `0.16.0` Linux x64 SDK tarball; builds against the `0.16.0` SDK (`org.fooyin.fooyin.plugin/2`) target fooyin `0.16.x`. Install build dependencies and pass `-DCMAKE_PREFIX_PATH` (requires installed fooyin `.deb` runtime libraries; see [.github/workflows/ci.yml](.github/workflows/ci.yml) for the full headless package list):
 
 ```sh
 sudo apt-get update
@@ -173,7 +173,7 @@ Open **SACD ISO Settings** from **Settings → Plugins → SACD ISO → Configur
 | **Tagging (XML Metabase)** | `Store tags with ISO (.xml alongside image)` | On / Off (requires `Editable tags`) | Off |
 | **Tagging (XML Metabase)** | `Linked 2CH/MCH tags` | On / Off (requires `Editable tags`) | On |
 
-Use **Restore Defaults** to reset all dialog controls to their defaults. Changes to **Preferable area**, **Text language**, and **Edited Master playback** track durations take effect on the next library scan or reload.
+Use **Restore Defaults** to reset all dialog controls to their defaults. Changes to **Preferable area**, **Text language**, and **Edited Master playback** track durations apply on the next library scan or reload.
 
 ### XML Metabase Storage
 
@@ -210,9 +210,9 @@ ctest --test-dir build --output-on-failure
 Test harnesses under `tools/` generate synthetic fixtures with no copyrighted audio:
 
 - `tools/make_sacd_iso.py`: generates synthetic 2048 LSN, 2064 PSN, DST raw, multi-sector text, 3.1/5.1, stereo-only, and Edited Master SACD ISOs.
-- `tools/test_sacd_core.cpp`: Scarletbook parser, MD5, `SACD_IGL`, `SACDTTxt`, and frame reader tests.
-- `tools/test_backend.cpp`: PCM sample rates (`44.1k..384k`), speaker layouts (`0..6`), LFE, gain/ReplayGain bypass, overload logging, seeking, area fallback, and Edited Master decode tests.
-- `tools/test_metabase.cpp`: `SacdMetabase` XML compatibility, ReplayGain, `WriteOptions`, linked 2CH/MCH rules, `StoreTagsWithIso` migration, safety guards, and `SacdReader` tag/cover round-trip tests.
+- `tools/test_sacd_core.cpp`: Scarletbook parser, MD5, `SACD_IGL`, `SACDTTxt`, multi-language text selection and per-field fallback, `sample_frequency` validation, and frame reader tests.
+- `tools/test_backend.cpp`: PCM sample rates (`44.1k..384k`), 64-bit float (`F64`) PCM output, ultrasonic LPF, speaker layouts (`0..6`), LFE, gain/ReplayGain bypass, overload logging, `readAudio()`/`takeWarnings()`/`abortToken()`/I/O error handling, text language settings, seeking, area fallback, and Edited Master decode tests.
+- `tools/test_metabase.cpp`: `SacdMetabase` XML compatibility, ReplayGain, `WriteOptions`, linked 2CH/MCH rules, `StoreTagsWithIso` migration, safety guards, tombstones, concurrent read/write/migration synchronization, per-reader XML caching, and `SacdReader` tag/cover round-trip tests.
 
 ## Related fooyin Plugins
 

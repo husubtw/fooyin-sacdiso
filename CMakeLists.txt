@@ -211,6 +211,7 @@ if(BUILD_TESTING)
                 --stereo-only "${SACD_TEST_FIXTURE_DIR}/stereo_only.iso"
                 --multi-only "${SACD_TEST_FIXTURE_DIR}/layout_51.iso"
                 --emaster "${SACD_TEST_FIXTURE_DIR}/emaster.iso"
+                --multisector "${SACD_TEST_FIXTURE_DIR}/multisector.iso"
     )
     set_tests_properties(sacd_backend_full PROPERTIES FIXTURES_REQUIRED sacd_all_fixtures)
 

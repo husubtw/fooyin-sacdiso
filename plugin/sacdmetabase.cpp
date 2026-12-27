@@ -618,7 +618,7 @@ void buildStandardMeta(const Track& track, const SacdDisc& disc, int subsong, st
     addClearedIf(u"date"_s, disc.year > 0, track.date().isEmpty());
     addClearedIf(u"genre"_s, hasTocGenre, joinMultiValue(track.genres()).isEmpty());
     addClearedIf(u"composer"_s, !info.composer.isEmpty(), joinMultiValue(track.composers()).isEmpty());
-    addClearedIf(u"comment"_s, !info.message.isEmpty(), track.comment().isEmpty());
+    addClearedIf(u"comment"_s, !info.message.isEmpty() || !info.extraMessage.isEmpty(), track.comment().isEmpty());
 
     const auto hasNonEmptyExtra = [&extras](const QString& key) {
         const auto* values = extras.find(key);
@@ -632,7 +632,7 @@ void buildStandardMeta(const Track& track, const SacdDisc& disc, int subsong, st
                  !hasNonEmptyExtra(u"LABEL"_s));
     addClearedIf(u"CATALOGNUMBER"_s, !disc.albumCatalog.isEmpty() || !disc.discCatalog.isEmpty(),
                  !hasNonEmptyExtra(u"CATALOGNUMBER"_s));
-    addClearedIf(u"COPYRIGHT"_s, !disc.albumCopyright.isEmpty() || !disc.discCopyright.isEmpty(),
+    addClearedIf(u"COPYRIGHT"_s, !disc.albumCopyright.isEmpty() || !disc.discCopyright.isEmpty() || !area.copyright.isEmpty(),
                  !hasNonEmptyExtra(u"COPYRIGHT"_s));
 }
 
@@ -698,7 +698,6 @@ struct SacdMetabaseCache::State
     qint64 mtimeMs{0};
     qint64 fileSize{-1};
     bool storeTagsWithIso{false};
-    bool linkedTags{true};
     bool hasTracks{false};
     bool hasCovers{false};
     MetabaseDoc doc;
@@ -739,8 +738,7 @@ struct SacdMetabaseCache::State
         const qint64 size    = info.size();
         const bool keyMatch  = st->valid && st->resolvedPath == path && st->md5Upper == md5Upper
                             && st->mtimeMs == mtimeMs && st->fileSize == size
-                            && st->storeTagsWithIso == options.storeTagsWithIso
-                            && st->linkedTags == options.linkedTags;
+                            && st->storeTagsWithIso == options.storeTagsWithIso;
 
         if(keyMatch && (!needTracks || st->hasTracks) && (!needCovers || st->hasCovers)) {
             return &st->doc;
@@ -778,7 +776,6 @@ struct SacdMetabaseCache::State
         st->mtimeMs          = mtimeMs;
         st->fileSize         = size;
         st->storeTagsWithIso = options.storeTagsWithIso;
-        st->linkedTags       = options.linkedTags;
         st->hasTracks        = needTracks;
         st->hasCovers        = needCovers;
         st->doc              = std::move(fresh);

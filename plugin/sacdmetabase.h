@@ -42,6 +42,7 @@ struct SacdMetabaseOptions
     QString metabaseDirOverride;
 };
 
+//! Single-threaded per-SacdReader XML cache; do not share an instance across threads.
 class SacdMetabaseCache
 {
 public:

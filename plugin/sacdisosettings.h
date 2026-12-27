@@ -142,6 +142,11 @@ inline bool isIso639_1(const QString& code)
     return code.size() == 2 && code[0] >= QLatin1Char{'a'} && code[0] <= QLatin1Char{'z'}
         && code[1] >= QLatin1Char{'a'} && code[1] <= QLatin1Char{'z'};
 }
+inline QString iso639_1FromLocaleName(const QString& localeName)
+{
+    const QString lang = localeName.section(QLatin1Char{'_'}, 0, 0).trimmed().toLower();
+    return isIso639_1(lang) ? lang : QString{};
+}
 } // namespace detail
 
 //! Preferred Scarletbook text language: "" (disc default / channel 1), "auto" (system locale), or 2-letter ISO 639-1.
@@ -160,8 +165,7 @@ inline QString resolvedSacdTextLanguage()
 {
     const QString lang = sacdTextLanguage();
     if(lang == QLatin1String{"auto"}) {
-        const QString sys = QLocale::system().name().left(2).toLower();
-        return detail::isIso639_1(sys) ? sys : QString{};
+        return detail::iso639_1FromLocaleName(QLocale::system().name());
     }
     return lang;
 }

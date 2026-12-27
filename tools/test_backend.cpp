@@ -147,6 +147,7 @@ void resetSettings()
     s.setValue(QLatin1String{SettingSacdLfeDb}, 0.0);
     s.setValue(QLatin1String{SettingSacdLogOverloads}, false);
     s.setValue(QLatin1String{SettingSacdEditedMaster}, false);
+    s.setValue(QLatin1String{SettingSacdTextLanguage}, QString{});
 }
 } // namespace
 
@@ -172,6 +173,7 @@ int main(int argc, char** argv)
     QString stereoOnlyPath;
     QString multiOnlyPath;
     QString emasterPath;
+    QString multisectorPath;
 
     for(int i = 1; i < argc; ++i) {
         const QString arg = QString::fromLocal8Bit(argv[i]);
@@ -196,6 +198,9 @@ int main(int argc, char** argv)
         else if(arg == QLatin1String("--emaster") && i + 1 < argc) {
             emasterPath = QString::fromLocal8Bit(argv[++i]);
         }
+        else if(arg == QLatin1String("--multisector") && i + 1 < argc) {
+            multisectorPath = QString::fromLocal8Bit(argv[++i]);
+        }
         else if(!arg.startsWith(QLatin1String("--")) && isoPath.isEmpty()) {
             isoPath = arg;
         }
@@ -207,7 +212,8 @@ int main(int argc, char** argv)
 
     if(isoPath.isEmpty()) {
         qWarning() << "Usage: test_backend <basic.iso> [--psn <iso>] [--dst-raw <iso>] [--layout-31 <iso>] "
-                      "[--layout-51 <iso>] [--stereo-only <iso>] [--multi-only <iso>] [--emaster <iso>]";
+                      "[--layout-51 <iso>] [--stereo-only <iso>] [--multi-only <iso>] [--emaster <iso>] "
+                      "[--multisector <iso>]";
         return 1;
     }
 
@@ -988,6 +994,66 @@ int main(int argc, char** argv)
                   && warnings.first().contains(QStringLiteral("overload"), Qt::CaseInsensitive),
               QStringLiteral("F64 takeWarnings returns rate-limited overload warnings (got %1)").arg(warnings.size()));
         dec.stop();
+    }
+
+    // 16. SettingSacdTextLanguage parsing, 3-letter locale rejection, and SacdReader language selection
+    {
+        resetSettings();
+        FySettings s;
+        check(sacdTextLanguage().isEmpty() && resolvedSacdTextLanguage().isEmpty(),
+              QStringLiteral("default sacdTextLanguage is empty"));
+
+        s.setValue(QLatin1String{SettingSacdTextLanguage}, QStringLiteral("auto"));
+        check(sacdTextLanguage() == QLatin1String("auto"), QStringLiteral("sacdTextLanguage accepts 'auto'"));
+        const QString resolvedAuto = resolvedSacdTextLanguage();
+        check(resolvedAuto.isEmpty() || detail::isIso639_1(resolvedAuto),
+              QStringLiteral("resolvedSacdTextLanguage('auto') returns empty or valid ISO 639-1"));
+
+        // Verify locale subtag parsing rejects 3-letter ISO 639-2 codes instead of truncating to 2 chars.
+        check(detail::iso639_1FromLocaleName(QStringLiteral("en_US")) == QLatin1String("en"),
+              QStringLiteral("iso639_1FromLocaleName('en_US') == 'en'"));
+        check(detail::iso639_1FromLocaleName(QStringLiteral("DE_DE")) == QLatin1String("de"),
+              QStringLiteral("iso639_1FromLocaleName('DE_DE') == 'de'"));
+        check(detail::iso639_1FromLocaleName(QStringLiteral("C")).isEmpty(),
+              QStringLiteral("iso639_1FromLocaleName('C') is empty"));
+        check(detail::iso639_1FromLocaleName(QStringLiteral("fil_PH")).isEmpty(),
+              QStringLiteral("iso639_1FromLocaleName('fil_PH') rejects 3-letter code"));
+        check(detail::iso639_1FromLocaleName(QStringLiteral("ast_ES")).isEmpty(),
+              QStringLiteral("iso639_1FromLocaleName('ast_ES') rejects 3-letter code"));
+
+        s.setValue(QLatin1String{SettingSacdTextLanguage}, QStringLiteral(" DE "));
+        check(sacdTextLanguage() == QLatin1String("de") && resolvedSacdTextLanguage() == QLatin1String("de"),
+              QStringLiteral("sacdTextLanguage normalizes ' DE ' -> 'de'"));
+
+        for(const QString& bad : {QStringLiteral("english"), QStringLiteral("12"), QStringLiteral("fil")}) {
+            s.setValue(QLatin1String{SettingSacdTextLanguage}, bad);
+            check(sacdTextLanguage().isEmpty() && resolvedSacdTextLanguage().isEmpty(),
+                  QStringLiteral("sacdTextLanguage rejects invalid value '%1'").arg(bad));
+        }
+
+        if(!multisectorPath.isEmpty()) {
+            QFile fm(multisectorPath);
+            check(fm.open(QIODevice::ReadOnly), QStringLiteral("open multisector ISO for language test"));
+            AudioSource src{fm.fileName(), &fm};
+
+            auto readFirstTitle = [&](const QString& langSetting) -> QString {
+                s.setValue(QLatin1String{SettingSacdTextLanguage}, langSetting);
+                fm.seek(0);
+                SacdReader rd;
+                if(!rd.init(src)) {
+                    return {};
+                }
+                Track t(fm.fileName(), 0);
+                return rd.readTrack(src, t) ? t.title() : QString{};
+            };
+
+            check(readFirstTitle(QString{}) == QLatin1String("Alpha tone"),
+                  QStringLiteral("SacdReader default text language selects channel 1"));
+            check(readFirstTitle(QStringLiteral("DE")) == QLatin1String("Alt Alpha tone"),
+                  QStringLiteral("SacdReader honors SettingSacdTextLanguage='DE'"));
+            check(readFirstTitle(QStringLiteral("fr")) == QLatin1String("Alpha tone"),
+                  QStringLiteral("SacdReader falls back to channel 1 for unmatched language"));
+        }
     }
 
     resetSettings();

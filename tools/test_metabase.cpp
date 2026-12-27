@@ -1200,14 +1200,45 @@ void testMetabaseCacheBehavior()
     CHECK(afterMtimeEdit.title() == "MtimeB Track 2"_L1, "mtime change reflected immediately");
     CHECK(cache.parseCount() == 4, "mtime change triggered re-parse");
 
-    // 6. Changing options (linkedTags) misses cache cleanly.
+    // 6. Toggling write-only linkedTags keeps the read cache warm (no re-parse).
     SacdMetabaseOptions altOpts = opts;
     altOpts.linkedTags          = !opts.linkedTags;
     const SacdMetabase mbAlt{disc, isoPath, altOpts};
     Track afterOptChange{isoPath, 2};
     CHECK(mbAlt.readTrack(afterOptChange, &cache) && afterOptChange.title() == "Cached Track 3"_L1,
-          "readTrack after option change");
-    CHECK(cache.parseCount() == 5, "option change invalidated cache");
+          "readTrack after linkedTags toggle");
+    CHECK(cache.parseCount() == 4, "linkedTags toggle reuses read cache without re-parse");
+}
+
+void testExtraMessageAndAreaCopyrightTombstones()
+{
+    QTemporaryDir dir;
+    CHECK(dir.isValid(), "temp dir valid");
+
+    SacdDisc disc                     = makeTwoAreaDisc(1, 0, u"5566778899AABBCCDDEEFF0011223344"_s);
+    disc.areas[0].copyright           = u"Area Only Copyright"_s;
+    disc.areas[0].tracks[0].extraMessage = u"Extra Only Comment"_s;
+
+    const QString isoPath = dir.filePath(u"Tombstones.iso"_s);
+    SacdMetabaseOptions opts;
+    opts.metabaseDirOverride = dir.filePath(u"sacd_metabase"_s);
+    const SacdMetabase mb{disc, isoPath, opts};
+
+    // Keep title so the <track> node is preserved while clearing comment and COPYRIGHT.
+    Track cleared{isoPath, 0};
+    cleared.setTitle(u"Kept Title"_s);
+    CHECK(mb.writeTrack(cleared, AudioReader::Metadata), "writeTrack with cleared extraMessage and area.copyright");
+
+    // Simulate reload from Scarletbook TOC followed by XML metabase overlay.
+    Track reloaded{isoPath, 0};
+    reloaded.setTitle(disc.areas[0].tracks[0].title);
+    reloaded.setComment(disc.areas[0].tracks[0].extraMessage);
+    reloaded.addExtraTag(u"COPYRIGHT"_s, disc.areas[0].copyright);
+    CHECK(mb.readTrack(reloaded), "readTrack applies extraMessage and area.copyright tombstones");
+    CHECK(reloaded.title() == "Kept Title"_L1, "non-cleared title preserved");
+    CHECK(reloaded.comment().isEmpty(), "cleared comment sourced from extraMessage stays empty on reload");
+    CHECK(reloaded.extraTag(u"COPYRIGHT"_s).isEmpty(),
+          "cleared COPYRIGHT sourced from area.copyright stays empty on reload");
 }
 
 void testSacdReaderCache(const QString& fixtureIsoPath)
@@ -1330,6 +1361,7 @@ int main(int argc, char** argv)
     testConcurrentWritesNoLostUpdates();
     testConcurrentMigrationDoesNotClobberSidecar();
     testMetabaseCacheBehavior();
+    testExtraMessageAndAreaCopyrightTombstones();
     if(!fixtureIso.isEmpty()) {
         testSacdReaderRoundTrip(fixtureIso);
         testSacdReaderCache(fixtureIso);
